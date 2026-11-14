@@ -1,0 +1,43 @@
+"""16-D dual-arm EEF contract; rotations xyzw, translation in world axes."""
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+def validate_eef(value):
+    value = np.asarray(value, dtype=np.float64)
+    if value.shape[-1] != 16 or not np.isfinite(value).all():
+        raise ValueError('Expected finite [...,16] EEF array')
+    for offset in (0, 8):
+        if np.any(np.linalg.norm(value[..., offset+3:offset+7], axis=-1) < 1e-8):
+            raise ValueError('Zero quaternion')
+    return value
+
+def encode_relative(absolute_targets, anchor):
+    target = validate_eef(absolute_targets)
+    anchor = validate_eef(anchor)
+    if anchor.shape != (16,):
+        raise ValueError('Anchor must be one current 16-D robot state')
+    output = target.copy()
+    for start in (0, 8):
+        output[..., start:start+3] -= anchor[start:start+3]
+        rotation = Rotation.from_quat(anchor[start+3:start+7]).inv() * Rotation.from_quat(target[..., start+3:start+7].reshape(-1, 4))
+        quat = rotation.as_quat().reshape(target[..., start+3:start+7].shape)
+        output[..., start+3:start+7] = quat * np.where(quat[..., -1:] < 0, -1, 1)
+    return output.astype(np.float32)
+
+def decode_relative(relative_targets, anchor):
+    target = validate_eef(relative_targets)
+    anchor = validate_eef(anchor)
+    if anchor.shape != (16,):
+        raise ValueError('Anchor must be one current 16-D robot state')
+    output = target.copy()
+    for start in (0, 8):
+        output[..., start:start+3] += anchor[start:start+3]
+        rotation = Rotation.from_quat(anchor[start+3:start+7]) * Rotation.from_quat(target[..., start+3:start+7].reshape(-1, 4))
+        output[..., start+3:start+7] = rotation.as_quat().reshape(target[..., start+3:start+7].shape)
+    return output.astype(np.float32)
+
+def normalize(value, statistics):
+    return ((np.asarray(value) - np.asarray(statistics['mean'])) / np.asarray(statistics['std'])).astype(np.float32)
+
+def denormalize(value, statistics):
+    return np.asarray(value) * np.asarray(statistics['std']) + np.asarray(statistics['mean'])

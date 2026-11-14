@@ -1,0 +1,135 @@
+{
+  "method": "PyTorch FakeTensorMode metadata inspection of downloaded official checkpoints; no training-quality claim",
+  "checkpoints": [
+    {
+      "checkpoint": "Pretrain",
+      "groups": {
+        "qwen_vl_interface": {
+          "tensors": 626,
+          "numel": 2438696960
+        },
+        "action_model": {
+          "tensors": 248,
+          "numel": 155182343
+        },
+        "vj_encoder": {
+          "tensors": 587,
+          "numel": 325971328
+        },
+        "vj_predictor": {
+          "tensors": 156,
+          "numel": 161647616
+        }
+      },
+      "selected_shapes": {
+        "action_model.state_encoder.layer1.weight": [
+          1024,
+          8
+        ],
+        "action_model.state_encoder.layer1.bias": [
+          1024
+        ],
+        "action_model.action_encoder.layer1.weight": [
+          768,
+          7
+        ],
+        "action_model.action_encoder.layer1.bias": [
+          768
+        ],
+        "action_model.action_decoder.layer1.weight": [
+          1024,
+          1024
+        ],
+        "action_model.action_decoder.layer1.bias": [
+          1024
+        ],
+        "action_model.action_decoder.layer2.weight": [
+          7,
+          1024
+        ],
+        "action_model.action_decoder.layer2.bias": [
+          7
+        ],
+        "vj_predictor.predictor_embed.weight": [
+          1024,
+          2048
+        ],
+        "vj_predictor.predictor_embed.bias": [
+          1024
+        ],
+        "vj_predictor.predictor_proj.weight": [
+          2048,
+          1024
+        ],
+        "vj_predictor.predictor_proj.bias": [
+          2048
+        ]
+      }
+    },
+    {
+      "checkpoint": "LIBERO",
+      "groups": {
+        "qwen_vl_interface": {
+          "tensors": 626,
+          "numel": 2438696960
+        },
+        "action_model": {
+          "tensors": 248,
+          "numel": 155182343
+        },
+        "vj_encoder": {
+          "tensors": 587,
+          "numel": 325971328
+        },
+        "vj_predictor": {
+          "tensors": 156,
+          "numel": 161647616
+        }
+      },
+      "selected_shapes": {
+        "action_model.state_encoder.layer1.weight": [
+          1024,
+          8
+        ],
+        "action_model.state_encoder.layer1.bias": [
+          1024
+        ],
+        "action_model.action_encoder.layer1.weight": [
+          768,
+          7
+        ],
+        "action_model.action_encoder.layer1.bias": [
+          768
+        ],
+        "action_model.action_decoder.layer1.weight": [
+          1024,
+          1024
+        ],
+        "action_model.action_decoder.layer1.bias": [
+          1024
+        ],
+        "action_model.action_decoder.layer2.weight": [
+          7,
+          1024
+        ],
+        "action_model.action_decoder.layer2.bias": [
+          7
+        ],
+        "vj_predictor.predictor_embed.weight": [
+          1024,
+          2048
+        ],
+        "vj_predictor.predictor_embed.bias": [
+          1024
+        ],
+        "vj_predictor.predictor_proj.weight": [
+          2048,
+          1024
+        ],
+        "vj_predictor.predictor_proj.bias": [
+          2048
+        ]
+      }
+    }
+  ]
+}

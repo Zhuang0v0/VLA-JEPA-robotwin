@@ -1,0 +1,137 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+import numpy as np
+from scipy.spatial.transform import Rotation
+from robotwin_adapt.actions import encode_relative, decode_relative
+from robotwin_adapt.data import HELD_OUT, CAMERAS, EpisodeDataset, fit_statistics, read_manifest, valid_starts
+from robotwin_adapt.summarize import summarize
+
+def pose(count=1):
+    result = np.zeros((count, 16), dtype=np.float32)
+    result[:, 6] = result[:, 14] = 1
+    result[:, 7] = result[:, 15] = 0.5
+    return result
+
+class ActionTests(unittest.TestCase):
+    def test_round_trip_both_arms(self):
+        rng = np.random.default_rng(5)
+        anchor, targets = pose()[0], pose(7)
+        for start in (0, 8):
+            anchor[start:start+3] = rng.normal(size=3)
+            anchor[start+3:start+7] = Rotation.random(random_state=rng).as_quat()
+            targets[:, start:start+3] = rng.normal(size=(7, 3))
+            targets[:, start+3:start+7] = Rotation.random(7, random_state=rng).as_quat()
+        restored = decode_relative(encode_relative(targets, anchor), anchor)
+        for start in (0, 8):
+            np.testing.assert_allclose(restored[:, start:start+3], targets[:, start:start+3], atol=1e-6)
+            a = Rotation.from_quat(restored[:, start+3:start+7]).as_matrix()
+            b = Rotation.from_quat(targets[:, start+3:start+7]).as_matrix()
+            np.testing.assert_allclose(a, b, atol=1e-6)
+        np.testing.assert_allclose(restored[:, [7, 15]], targets[:, [7, 15]])
+
+    def test_zero_quaternion_rejected(self):
+        with self.assertRaises(ValueError):
+            encode_relative(np.zeros((1, 16)), pose()[0])
+
+    def test_translation_is_world_axes(self):
+        anchor, target = pose()[0], pose()
+        anchor[3:7] = Rotation.from_euler('z', 90, degrees=True).as_quat()
+        target[0, 0] = 1
+        np.testing.assert_allclose(encode_relative(target, anchor)[0, :3], [1, 0, 0])
+
+class DataTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        arrays = {camera: np.stack([np.full((8, 8, 3), frame, dtype=np.uint8) for frame in range(10)]) for camera in CAMERAS}
+        state, action = pose(10), pose(10)
+        state[:, 0] = np.arange(10)
+        action[:, 0] = np.arange(10) + 0.25
+        np.savez(self.root / 'ep.npz', state=state, action=action, timestamp=np.arange(10)/20, **arrays)
+        self.document = {'contract': {'state': 'eef_absolute_xyzw_16', 'action': 'eef_absolute_xyzw_16',
+            'alignment': 'obs_t_before_action_t', 'alignment_verified': True, 'fps': 20, 'color': 'RGB'},
+            'episodes': [{'task': 'training_task', 'episode_id': 0, 'path': 'ep.npz', 'instruction': 'move'}]}
+        self.path = self.root / 'manifest.json'
+        self.write()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write(self):
+        self.path.write_text(json.dumps(self.document))
+
+    def test_complete_windows_only(self):
+        self.assertEqual(list(valid_starts(10, 8, 7)), [0, 1, 2])
+        self.assertEqual(list(valid_starts(7, 8, 7)), [])
+
+    def test_future_images_not_policy_inputs_and_anchor_time(self):
+        stats = {key: {'mean': [0]*16, 'std': [1]*16} for key in ('state', 'action')}
+        dataset = EpisodeDataset(self.path, stats, expected_tasks=1)
+        example = dataset[2]
+        self.assertEqual(len(example['image']), 3)
+        self.assertEqual(np.asarray(example['image'][0])[0, 0, 0], 2)
+        self.assertEqual(example['video'][0, -1, 0, 0, 0], 9)
+        np.testing.assert_allclose(example['action'][:, 0], np.arange(7) + .25)
+        self.assertEqual(example['state'][0, 0], 2)
+
+    def test_heldout_rejected_before_fit(self):
+        self.document['episodes'][0]['task'] = 'open_microwave'
+        self.write()
+        with self.assertRaises(ValueError):
+            fit_statistics(self.path, expected_tasks=1)
+
+    def test_exact_task_count_required(self):
+        with self.assertRaises(ValueError):
+            read_manifest(self.path)
+
+    def test_variant_task_name_rejected(self):
+        self.document['episodes'][0]['task'] = 'open_microwave-variant'
+        self.write()
+        with self.assertRaises(ValueError):
+            read_manifest(self.path, expected_tasks=1)
+
+    def test_alignment_must_be_verified(self):
+        self.document['contract']['alignment_verified'] = False
+        self.write()
+        with self.assertRaises(ValueError):
+            read_manifest(self.path, expected_tasks=1)
+
+    def test_statistics_match_complete_window_targets(self):
+        stats = fit_statistics(self.path, expected_tasks=1)
+        self.assertEqual(stats['action']['count'], 21)
+        self.assertAlmostEqual(stats['action']['mean'][0], 3.25)
+        self.assertAlmostEqual(stats['state']['mean'][0], 1.0)
+
+class ScoreTests(unittest.TestCase):
+    def fixtures(self):
+        bank = {str(seed): {task: [100*seed, 100*seed+1] for task in HELD_OUT} for seed in range(3)}
+        rows = [{'task': task, 'seed': seed, 'episode_seed': episode, 'success': seed != 0}
+                for seed in range(3) for task in HELD_OUT for episode in bank[str(seed)][task]]
+        return rows, bank
+
+    def test_macro_seed_mean(self):
+        rows, bank = self.fixtures()
+        result = summarize(rows, bank, trials=2)
+        self.assertAlmostEqual(result['macro_mean'], 2/3)
+        self.assertEqual(result['total'], 42)
+
+    def test_duplicate_slot_rejected(self):
+        rows, bank = self.fixtures()
+        with self.assertRaises(ValueError):
+            summarize(rows + rows[:1], bank, trials=2)
+
+    def test_missing_episode_rejected(self):
+        rows, bank = self.fixtures()
+        with self.assertRaises(ValueError):
+            summarize(rows[:-1], bank, trials=2)
+
+    def test_different_seeds_rejected(self):
+        rows, bank = self.fixtures()
+        rows[0]['episode_seed'] = 98765
+        with self.assertRaises(ValueError):
+            summarize(rows, bank, trials=2)
+
+if __name__ == '__main__':
+    unittest.main()

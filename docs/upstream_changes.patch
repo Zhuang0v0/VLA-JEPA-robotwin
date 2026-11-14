@@ -1,0 +1,470 @@
+--- upstream/README.md
++++ fork/README.md
+@@ -1,223 +1,81 @@
+-<h3 align="center" style="font-size:48px; font-weight:bold; color:#9C276A; margin: 0;">
+-  <a href="https://arxiv.org/abs/2602.10098" style="color:#9C276A; text-decoration: none;">
+-    VLA-JEPA: Enhancing Vision-Language-Action Model with Latent World Model
+-  </a>
+-</h3>
++# VLA-JEPA → RoboTwin：预训练初始化与重新适配
+ 
+-<div align="center">
+-<p>
+-  <a href="https://arxiv.org/abs/2602.10098">
+-    <img src="https://img.shields.io/badge/Paper-PDF-orange.svg" alt="Paper PDF">
+-  </a>
+-  <a href="https://ginwind.github.io/VLA-JEPA/">
+-    <img src="https://img.shields.io/badge/Project-Page-Green.svg" alt="Project Page">
+-  </a>
+-  <a href="https://huggingface.co/ginwind/VLA-JEPA">
+-    <img src="https://img.shields.io/badge/🤗-Hugging_Face-yellow.svg" alt="Hugging Face">
+-  </a>
+-  <a href="./LICENSE">
+-    <img src="https://img.shields.io/badge/Code%20License-Apache_2.0-green.svg" alt="Code License">
+-  </a>
+-</p>
+-<p align="center">
+-  ⭐ If our project helps you, please give us a star on GitHub to support us!
+-</p>
+-</div>
++目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
+ 
+-<div align="center">
+-  <img src="assets/VLA-JEPA.png" width="90%" alt="VLA-JEPA overview" />
+-</div>
+-  
+-<a id="table-of-contents"></a>
+-## Table of Contents
+-- [Table of Contents](#table-of-contents)
+-- [🚧 TODO](#todo)
+-- [⚙️ Environment Setup](#environment-setup)
+-- [🔥 Training](#training)
+-  - [0️⃣ Pretrained Model Preparation](#pretrained-model-preparation)
+-  - [1️⃣ Data Preparation](#data-preparation)
+-  - [2️⃣ Start Training](#start-training)
+-  - [3️⃣ Optional: Custom Dataset Training](#optional-custom-dataset-training)
+-- [📊 Evaluation](#evaluation)
+-  - [LIBERO](#libero)
+-  - [LIBERO-Plus](#libero-plus)
+-  - [SimplerEnv](#simplerenv)
+-- [⚖️ License](#license)
+-- [🤝 Acknowledgement](#acknowledgement)
+-- [📝 Citation](#citation)
+-  
+-<a id="todo"></a>
+-## 🚧 TODO
+-- [x] Partial training code
+-- [x] LIBERO evaluation code
+-- [x] LIBERO-Plus evaluation code
+-- [x] SimplerEnv evaluation code
+-- [x] Training codes for custom datasets
++**状态：研究实现与验证工具。尚未完成真实数据专家回放、完整模型GPU训练或模拟器rollout，不能据此报告成功率或宣称严格复现。** 具体证据见 [VALIDATION](docs/VALIDATION.md)。
+ 
+-<a id="environment-setup"></a>
+-## ⚙️ Environment Setup
++上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
+ 
+-```
+-git clone https://github.com/ginwind/VLA-JEPA
++## 审核与初始化
+ 
+-# Create conda environment
+-conda create -n VLA_JEPA python=3.10 -y
+-conda activate VLA_JEPA
++检查点已有Qwen-VL、V-JEPA2、世界模型预测器及动作模块；**加载张量是初始化，不保证原功能仍然适配**。[代码审核](docs/CODE_REVIEW.md)、[实施方案](docs/ADAPTATION_PLAN.md)。
+ 
+-# Install requirements
+-pip install -r requirements.txt
++| 模块 | partial默认实验 | reset_heads对照 |
++|---|---|---|
++| Qwen-VL | 加载预训练，低LR微调 | 同左 |
++| V-JEPA2 | 加载，冻结并eval | 同左 |
++| 世界模型内部Transformer | 加载兼容权重 | 整个预测器重置 |
++| 世界模型两端投影 | 重置；2048维改为3072维 | 随预测器重置 |
++| 动作内部DiT | 加载兼容权重 | 整个动作模块重置 |
++| 动作encoder/decoder/state encoder | 按新语义整模块重置，即使部分张量同形状 | 随动作模块重置 |
+ 
+-# Install FlashAttention2
+-pip install flash-attn --no-build-isolation
++三视角固定为high、left wrist、right wrist。单路V-JEPA2输出1024维，拼接后3072维。双臂动作/状态各16维，每臂xyz+xyzw四元数+gripper。位置差保留世界坐标轴，旋转差为R_anchor^-1 R_target；训练和部署都以每次重规划当前状态作参考，非Zero-WAM的episode初始参考。
+ 
+-# Install project
+-pip install -e .
++默认WM上下文`causal_prefix`逐tubelet编码原始帧前缀，完整视频只供target；`legacy`可对照。因果性按tubelet边界定义，不是逐原始帧。三视角、动作改造和因果目标都需要重新适配。
++
++## 安装与训练
++
++建议Linux/Python3.10，先按CUDA安装torch2.6.0、torchvision0.21.0，再安装与Python/Torch/CUDA/CXX11 ABI匹配的FlashAttention2。
++
++```bash
++python -m pip install -r requirements-robotwin.txt
++python -m pip install -e . --no-deps
+ ```
+ 
+-This repository's code is based on the [starVLA](https://github.com/starVLA/starVLA).
++模型和RoboTwin/SAPIEN依赖须单独验证；本版rollout是进程内接口，需要同一环境满足两者。不能默认LIBERO环境可直接运行RoboTwin。保留的transformers4.57.0与上游接口一致，完整GPU冒烟仍待完成。
+ 
+-<a id="training"></a>
+-## 🔥 Training
++准备VLA-JEPA Pretrain、Qwen3-VL-2B-Instruct、vjepa2-vitl-fpc64-256。使用RoboTwin原始RGB/状态/动作，不使用Wan latent。先完成[数据契约](docs/DATA_CONTRACT.md)，再填写`configs/robotwin.yaml`的本地路径。
+ 
+-<a id="pretrained-model-preparation"></a>
+-### 0️⃣ Pretrained Model Preparation
+-Download the [Qwen3-VL-2B](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) and the [V-JEPA2 encoder](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256).  
+-
+-<a id="data-preparation"></a>
+-### 1️⃣ Data Preparation
+-
+-Download the following datasets:
+-
+-- [ssv2](https://huggingface.co/datasets/morpheushoc/something-something-v2)
+-- [Droid](https://huggingface.co/datasets/IPEC-COMMUNITY/droid_lerobot)
+-- [LIBERO](https://huggingface.co/collections/IPEC-COMMUNITY/libero-benchmark-dataset)
+-- [BridgeV2](https://huggingface.co/datasets/IPEC-COMMUNITY/bridge_orig_lerobot)
+-- [Fractal](https://huggingface.co/datasets/IPEC-COMMUNITY/fractal20220817_data_lerobot)
+-
+-For robot datasets, you need to add a `modality.json` file under the `meta/` subdirectory of each LeRobot dataset. The `modality.json` files for LIBERO, BridgeV2, Fractal, and Droid are provided under `./examples` (BridgeV2 and Fractal are under `./examples/SimplerEnv`).
+-
+-<a id="start-training"></a>
+-### 2️⃣ Start Training
+-Depending on whether you are conducting pre-training or post-training, select the appropriate training script and YAML configuration file from the [`/scripts`](./scripts) directory.
+-
+-Ensure the following configurations are updated in the YAML file:
+-- `framework.qwenvl.basevlm` and `framework.vj2_model.base_encoder` should be set to the paths of your respective checkpoints.
+-- Update `datasets.vla_data.data_root_dir`, `datasets.video_data.video_dir`, and `datasets.video_data.text_file` to match the paths of your datasets.
+-
+-Once the configurations are updated, you can proceed to start the training process.
+-
+-<a id="optional-custom-dataset-training"></a>
+-### 3️⃣ Optional: Custom Dataset Training
+-VLA-JEPA supports training on both robot datasets and human video datasets. You can run custom training by specifying robot data and/or human videos in your configuration.
+-
+-- **Robot Data:** We support training with datasets in the LeRobot v2.1 format. Convert your custom robot dataset to LeRobot v2.1 first.
+-  - Define a custom robot dataset config class in [`data_config.py`](./starVLA/dataloader/gr00t_lerobot/data_config.py) (its video-key fields should match the values predefined in `modality.json`; see [`modality.json`](./examples/Droid/modality.json)), and add a mapping from `robot_type` to the config class in `ROBOT_TYPE_CONFIG_MAP`.
+-  - `robot_type` is specified by `DATASET_NAMED_MIXTURES` in [`mixtures.py`](./starVLA/dataloader/gr00t_lerobot/mixtures.py): the dict key corresponds to `datasets.vla_data.data_mix` in the YAML training config, and the value is a tuple of sub-datasets. Each sub-dataset tuple contains three items: subdirectory, version, and `robot_type`. The `robot_type` selects the corresponding config for state/action normalization and other field alignment.
+-  - Finally, update the YAML config accordingly and launch training.
+-
+-- **Human Video:** You can implement your own DataLoader and update the mapping from `dataset_py` to a dataloader in `build_dataloader` within [`./starVLA/dataloader/__init__.py`](./starVLA/dataloader/__init__.py). Alternatively, use our video dataloader and configure `datasets.video_data` in the YAML file:
+-  - dataset_py: use our video dataloader (no change needed)
+-  - video_dir: directory that contains video files; each file is named by its `index`, and the suffix is controlled by `extensions`
+-  - text_file: a headerless CSV where the first column is `index` and the second column is the video text description
+-  - CoT_prompt: prompt template for latent-action training (no change needed)
+-  - extensions: list of video file extensions
+-
+-
+-
+-<a id="evaluation"></a>
+-## 📊 Evaluation
+-
+-Download the model checkpoints from Hugging Face: https://huggingface.co/ginwind/VLA-JEPA
+-
+-**Environment:** Install the required Python packages into your `VLA-JEPA` environment:
+ ```bash
+-pip install tyro matplotlib mediapy websockets msgpack
+-pip install numpy==1.24.4
++# source显式映射parquet列、相机视频与时间关系；不猜测控制语义。
++python -m robotwin_adapt.prepare_data --source /data/source.json --output /data/robotwin_eef
++python -m robotwin_adapt.train --config configs/robotwin.yaml --preflight-only
++# 为正式训练修改为另一个尚不存在的output目录。
++accelerate launch --num_processes 1 -m robotwin_adapt.train --config configs/robotwin.yaml
+ ```
+ 
+-<a id="libero"></a>
+-### LIBERO
++预检强制43任务、7任务隔离、完整时间窗口，重算训练统计量。NPZ按episode加载并缓存最后一个episode，适合先核查；大规模随机采样前应测I/O并实现等价分片缓存。
+ 
+-- **LIBERO setup:** Prepare the LIBERO benchmark in a separate conda environment following the official LIBERO instructions: https://github.com/Lifelong-Robot-Learning/LIBERO
++配置中的30K更新、LR、batch与warmup是待验证起点，不是论文复现配方。每次运行保存模型配置、统计量、源权重哈希与加载/重置清单。当前`.pt`只保存模型快照，不含优化器续训状态，不提供精确resume。
+ 
+-- **Configuration:** In the downloaded checkpoint folder, update `config.json` and `config.yaml` to point the following fields to your local checkpoints:
+-  - `framework.qwenvl.basevlm`: path to the Qwen3-VL-2B checkpoint
+-  - `framework.vj2_model.base_encoder`: path to the V-JEPA encoder checkpoint
++## 评测
+ 
+-- **Evaluation script:** Edit [`examples/LIBERO/eval_libero.sh`](./examples/LIBERO/eval_libero.sh) and set the `LIBERO_HOME` environment variable (line 4) to your local LIBERO code path, and set the `sim_python` variable (line 9) to the Python executable of the LIBERO conda environment. Finally, set the `your_ckpt` variable (line 11) to the path of the downloaded `LIBERO/checkpoints/VLA-JEPA-LIBERO.pt`.
++参考 [Zero-WAM协议](https://github.com/robbyant-research/Zero-WAM)，模型仍为VLA-JEPA。安装RoboTwin `2eeec322`和资产，按Zero-WAM INSTALL安装stamp_seal、move_stapler_pad两个成功判据文件。driver核对版本和文件hash，不自行覆盖模拟器。
+ 
+-- **Run evaluation:** Launch the evaluation (the script runs the four task suites in parallel across 4 GPUs):
+ ```bash
+-bash ./examples/LIBERO/eval_libero.sh
++python -m robotwin_adapt.eval_robotwin prepare-seeds \
++  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
++  --bank /results/seed_bank.json --seeds 0 1 2 --trials 100
++
++python -m robotwin_adapt.eval_robotwin rollout \
++  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
++  --bank /results/seed_bank.json --run /runs/robotwin_partial_causal \
++  --checkpoint /runs/robotwin_partial_causal/step-30000.pt \
++  --records /results/partial_causal.jsonl --execute-steps 1
++
++python -m robotwin_adapt.summarize --records /results/partial_causal.jsonl \
++  --accepted-seeds /results/seed_bank.json --output /results/summary.json
+ ```
+ 
+-<a id="libero-plus"></a>
+-### LIBERO-Plus
++共享expert有效初态与固定文字指令bank。0/1/2是本项目选定seed，不声称论文列明了该值。正式每模型7×3×100=2100回合；重复任务、缺失回合、初态不同均报错。先算每seed任务宏平均，再报告跨seed均值与总体标准差(ddof=0)。
+ 
++固定文字清单、执行步长1与文字条件均须声明，不与Zero-WAM人类演示主结果混称同条件。模型运行错误不可静默换seed，修复后完整重跑。
+ 
+-- **LIBERO-Plus setup:** Clone the LIBERO-Plus repository: https://github.com/sylvestf/LIBERO-plus. In [`./examples/LIBERO-Plus/libero_plus_init.py`](./examples/LIBERO-Plus/libero_plus_init.py), update line 121 to point to your `LIBERO-Plus/libero/libero/benchmark/task_classification.json`. Replace the original `LIBERO-Plus/libero/libero/benchmark/__init__.py` with the provided modified implementation (see [`./examples/LIBERO-Plus/libero_plus_init.py`](./examples/LIBERO-Plus/libero_plus_init.py)) to enable evaluation over perturbation dimensions. Finally, follow the official LIBERO-Plus installation instructions and build the benchmark in a separate conda environment.
++## 验证
+ 
+-- **Configuration:** In the downloaded checkpoint folder, update `config.json` and `config.yaml` to point the following fields to your local checkpoints:
+-  - `framework.qwenvl.basevlm`: path to the Qwen3-VL-2B checkpoint
+-  - `framework.vj2_model.base_encoder`: path to the V-JEPA encoder checkpoint
+-
+-- **Evaluation script:** Edit [`examples/LIBERO-Plus/eval_libero_plus.sh`](./examples/LIBERO-Plus/eval_libero_plus.sh) and set the `LIBERO_HOME` environment variable (line 4) to your local LIBERO-Plus code path, and set the `sim_python` variable (line 9) to the Python executable of the LIBERO-Plus conda environment. Finally, set the `your_ckpt` variable (line 11) to the path of the downloaded `LIBERO/checkpoints/VLA-JEPA-LIBERO.pt`.
+-
+-- **Run evaluation:** Launch the evaluation (the script runs the seven pertubation dimensions in parallel across 7 GPUs):
+ ```bash
+-bash ./examples/LIBERO-Plus/eval_libero_plus.sh
++python -m unittest discover -s tests -v
++python -m compileall -q robotwin_adapt starVLA tests
+ ```
+ 
+-<a id="simplerenv"></a>
+-### SimplerEnv
+-
+-- **SimplerEnv setup:** Clone the SimplerEnv repository: https://github.com/simpler-env/SimplerEnv and follow the official SimplerEnv installation instructions and build the benchmark in a separate conda environment.
+-
+-- **Configuration:** In the downloaded checkpoint folder, update `config.json` and `config.yaml` to point the following fields to your local checkpoints:
+-  - `framework.qwenvl.basevlm`: path to the Qwen3-VL-2B checkpoint
+-  - `framework.vj2_model.base_encoder`: path to the V-JEPA encoder checkpoint
+-
+-- **Evaluation script:** Edit [`examples/SimplerEnv/eval_files/auto_eval_scripts/batch_evaluate.sh`](examples/SimplerEnv/eval_files/auto_eval_scripts/batch_evaluate.sh) and set the `SimplerEnv_PATH` environment variable to your local SimplerEnv code path, and set the `sim_python` variable to the Python executable of the SimplerEnv conda environment. Finally, set the `MODEL_PATH` variable to the path of the downloaded `SimplerEnv/checkpoints/VLA-JEPA-Simpler.pt`.
+-
+-- **Run evaluation:** Launch the evaluation:
+-```bash
+-bash examples/SimplerEnv/eval_files/auto_eval_scripts/batch_evaluate.sh
+-```
+-
+-- **Compute success rates:** After the previous step, SimplerEnv will generate evaluation rollout videos for each sub-task. You can then compute task success rates with [`examples/SimplerEnv/eval_files/auto_eval_scripts/calc_success_rate.sh`](examples/SimplerEnv/eval_files/auto_eval_scripts/calc_success_rate.sh) as follows:
+-```bash
+-# <task_suite> must be one of: pick_coke_can | move_near | drawer | long_horizon_apple_in_drawer | bridge_put_on.
+-# Note: bridge_put_on corresponds to the WidowX robot evaluation; the other four correspond to the Google Robot evaluation.
+-# <model_path> is the path to `VLA-JEPA-Simpler.pt`, and <log_dir> is the root directory that contains the generated videos
+-# (by default, this is saved under `./results` within the evaluation output directory).
+-bash ./examples/SimplerEnv/eval_files/auto_eval_scripts/calc_success_rate.sh <task_suite> <model_path> <log_dir>
+-```
+-
+-**Notes:** Ensure each process has access to a GPU and verify that all checkpoint paths in the configuration files are correct before running the evaluation. For LIBERO, we evaluate the 4 task suites in parallel on 4 GPUs. For LIBERO-Plus and SimplerEnv, we run evaluations in parallel on 8 GPUs. If you have fewer GPUs available, modify the parallelization logic in the launch scripts accordingly.
+-
+-
+-<a id="license"></a>
+-## ⚖️ License
+-
+-VLA-JEPA's original code and contributions are licensed under the [Apache License 2.0](./LICENSE). Portions derived from starVLA and other third-party projects remain subject to their original licenses and attribution requirements. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and the relevant source-file headers for details.
+-
+-<a id="acknowledgement"></a>
+-## 🤝 Acknowledgement
+-
+-We extend our sincere gratitude to the [starVLA](https://github.com/starVLA/starVLA) project and the [V-JEPA2](https://github.com/facebookresearch/vjepa2) project for their invaluable open-source contributions.
+-
+-<a id="citation"></a>
+-## 📝 Citation
+-
+-If you find our code or models useful in your work, please cite [our paper](https://arxiv.org/abs/2602.10098):
+-```
+-@misc{vlajepa2026,
+-          title={VLA-JEPA: Enhancing Vision-Language-Action Model with Latent World Model}, 
+-          author={Jingwen Sun and Wenyao Zhang and Zekun Qi and Shaojie Ren and Zezhi Liu and Hanxin Zhu and Guangzhong Sun and Xin Jin and Zhibo Chen},
+-          year={2026},
+-          eprint={2602.10098},
+-          archivePrefix={arXiv},
+-          primaryClass={cs.RO},
+-          url={https://arxiv.org/abs/2602.10098}, 
+-    }
+-```
++动作往返、任务隔离、时间窗口、拼接、初始化与未来扰动测试通过，只证明对应机制，不代表已训练或已完成模拟器闭环。
+--- upstream/starVLA/dataloader/gr00t_lerobot/datasets.py
++++ fork/starVLA/dataloader/gr00t_lerobot/datasets.py
+@@ -1597,11 +1597,7 @@
+                 for i, video_key in enumerate(dataset.modality_keys["video"]):
+                     video = data[video_key] # Shape: (T, H, W, C)
+                     video = self.resize_video_opencv(video, self.video_resolution_size)
+-                    if len(dataset.modality_keys["video"]) > 2:
+-                        if i in [0, 2]:
+-                            videos.append(video)
+-                    else:
+-                        videos.append(video)
++                    videos.append(video)  # Preserve every configured camera.
+                     primary_image = Image.fromarray(video[0]).resize((self.resolution_size, self.resolution_size))
+                     images.append(primary_image)
+                 if len(dataset.modality_keys["video"]) == 1:
+--- upstream/starVLA/model/framework/VLA_JEPA.py
++++ fork/starVLA/model/framework/VLA_JEPA.py
+@@ -80,6 +80,8 @@
+         
+         self.vj_encoder = AutoModel.from_pretrained(self.config.framework.vj2_model.base_encoder)
+         self.vj_processor = AutoVideoProcessor.from_pretrained(self.config.framework.vj2_model.base_encoder)
++        self.vj_encoder.requires_grad_(False)
++        self.vj_encoder.eval()
+ 
+         tubelet_size = self.vj_encoder.config.tubelet_size
+         self.vj_predictor = VisionTransformerPredictorAC(
+@@ -88,7 +90,7 @@
+             tubelet_size=1,
+             depth=self.config.framework.vj2_model.depth,
+             num_heads=self.config.framework.vj2_model.num_heads,
+-            embed_dim=self.vj_encoder.config.hidden_size * 2, # multi view
++            embed_dim=self.vj_encoder.config.hidden_size * self.config.framework.vj2_model.get("num_views", 2), # configured multi-view width
+             action_embed_dim=self.qwen_vl_interface.model.config.hidden_size,
+             num_add_tokens=self.config.framework.vj2_model.num_action_tokens_per_timestep,
+         )
+@@ -179,30 +181,14 @@
+             action_tokens = last_hidden[action_indices[0], action_indices[1], :].view(B, -1, H)  # [B, action_len, H]
+             embodied_action_tokens = last_hidden[embodied_action_indices[0], embodied_action_indices[1], :].view(B, -1, H)  # [B, action_len, H]
+         
+-            # Step 2: JEPA Encoder
+-            B, V, T, C, H, W = batch_videos.shape
+-            batch_videos = batch_videos.reshape(B*V, T, C, H, W)  # [B*V, T, C, H, W]
+-            input_videos = []
+-            for i in range(B*V):
+-                input_videos.append(self.vj_processor(
+-                    videos=batch_videos[i], return_tensors="pt"
+-                )["pixel_values_videos"].to(self.vj_encoder.device))
+-            input_videos = torch.cat(input_videos, dim=0)  # [B*V, T, C, H, W]
+-            with torch.no_grad():
+-                video_embeddings = self.vj_encoder.get_vision_features(pixel_values_videos=input_videos)
+-                num_temporal_steps = T // self.vj_encoder.config.tubelet_size
+-                tokens_per_clip, embed_dim = video_embeddings.shape[1:]
+-                tokens_per_step = tokens_per_clip // num_temporal_steps
+-                video_embeddings = video_embeddings.reshape(B, V, num_temporal_steps, tokens_per_step, embed_dim)
+-                video_embeddings = video_embeddings.permute(0, 2, 3, 1, 4).contiguous().reshape(
+-                    B, num_temporal_steps * tokens_per_step, V * embed_dim
+-                )
+-            #print(video_embeddings.shape) # [B, T//tubelet_size * dim_per_frame, V*embed_dim]
+-        
+-            # Step 3: VJ Predictor
+-            T = T // self.vj_encoder.config.tubelet_size
+-            input_states = video_embeddings[:, :video_embeddings.shape[1] // T * (T-1),:]  # [B, (T-1)*dim_per_frame, V*embed_dim]
+-            gt_states = video_embeddings[:, video_embeddings.shape[1] // T:, :]
++            # Robotwin: frozen encoding, explicit views, optional causal prefixes.
++            from robotwin_adapt.world_model import encode_world_states
++            self.vj_encoder.eval()
++            input_states, gt_states = encode_world_states(
++                self.vj_encoder, self.vj_processor, batch_videos,
++                num_views=self.config.framework.vj2_model.get("num_views", 2),
++                context_mode=self.config.framework.vj2_model.get("context_mode", "legacy"),
++            )
+             predicted_states = self.vj_predictor(
+                 input_states,
+                 action_tokens
+@@ -218,10 +204,10 @@
+             return {"wm_loss": teacher_forcing_wm_loss}
+ 
+         # Step 4: Action Expert Forward and Loss
+-        with torch.autocast("cuda", dtype=torch.float32):
++        with torch.autocast("cuda", enabled=False):
+ 
+             actions = torch.tensor(
+-                np.array(actions), device=last_hidden.device, dtype=last_hidden.dtype
++                np.array(actions), device=last_hidden.device, dtype=torch.float32
+             )  # [B, T_full, action_dim]
+             actions_target = actions[:, -(self.future_action_window_size+1):, :]  # (B, chunk_len, action_dim)
+ 
+@@ -229,18 +215,18 @@
+                 self.config.trainer.get("repeated_diffusion_steps", 4) if self.config and self.config.trainer else 4
+             )
+             actions_target_repeated = actions_target.repeat(repeated_diffusion_steps, 1, 1)
+-            embodied_action_repeated = embodied_action_tokens.repeat(repeated_diffusion_steps, 1, 1)
++            embodied_action_repeated = embodied_action_tokens.float().repeat(repeated_diffusion_steps, 1, 1)
+             
+             state_repeated = None
+             if state is not None:
+                 state = torch.tensor(
+-                    np.array(state), device=last_hidden.device, dtype=last_hidden.dtype
++                    np.array(state), device=last_hidden.device, dtype=torch.float32
+                 )
+                 state_repeated = state.repeat(repeated_diffusion_steps, 1, 1)
+ 
+             action_loss = self.action_model(embodied_action_repeated, actions_target_repeated, state_repeated)  # (B, chunk_len, action_dim)
+ 
+-        return {"action_loss": action_loss, "wm_loss": teacher_forcing_wm_loss * 0.1}
++        return {"action_loss": action_loss, "wm_loss": teacher_forcing_wm_loss * self.config.framework.vj2_model.get("loss_weight", 0.1)}
+ 
+     @torch.inference_mode()
+     def predict_action(
+@@ -298,8 +284,8 @@
+ 
+         state = torch.from_numpy(np.array(state)).to(last_hidden.device, dtype=last_hidden.dtype) if state is not None else None
+         # Step 4: Action Expert Forward and Loss
+-        with torch.autocast("cuda", dtype=torch.float32):
+-            pred_actions = self.action_model.predict_action(embodied_action_tokens, state)  # (B, chunk_len, action_dim)
++        with torch.autocast("cuda", enabled=False):
++            pred_actions = self.action_model.predict_action(embodied_action_tokens.float(), state.float() if state is not None else None)  # (B, chunk_len, action_dim)
+ 
+         normalized_actions = pred_actions.detach().cpu().numpy()
+         return {"normalized_actions": normalized_actions, "embodied_action_tokens": embodied_action_tokens.to(dtype=torch.float32).detach().cpu().numpy()}
+--- upstream/starVLA/model/framework/__init__.py
++++ fork/starVLA/model/framework/__init__.py
+@@ -1,63 +1,10 @@
+-"""
+-Framework factory utilities.
+-Automatically builds registered framework implementations
+-based on configuration.
+-
+-Each framework module (e.g., M1.py, QwenFast.py) should register itself:
+-    from starVLA.model.framework.framework_registry import FRAMEWORK_REGISTRY
+-
+-    @FRAMEWORK_REGISTRY.register("InternVLA-M1")
+-    def build_model_framework(config):
+-        return InternVLA_M1(config=config)
+-"""
+-
+-import pkgutil
+-import importlib
++"""Explicit framework factory for this VLA-JEPA adaptation fork."""
+ from starVLA.model.tools import FRAMEWORK_REGISTRY
+ 
+-from starVLA.training.trainer_utils import initialize_overwatch
+-
+-logger = initialize_overwatch(__name__)
+-
+-try:
+-    pkg_path = __path__
+-except NameError:
+-    pkg_path = None
+-
+-# Auto-import all framework submodules to trigger registration
+-if pkg_path is not None:
+-    try:
+-        for _, module_name, _ in pkgutil.iter_modules(pkg_path):
+-            importlib.import_module(f"{__name__}.{module_name}")
+-    except Exception as e:
+-        logger.log(f"Warning: Failed to auto-import framework submodules: {e}")
+-        
+ def build_framework(cfg):
+-    """
+-    Build a framework model from config.
+-    Args:
+-        cfg: Config object (OmegaConf / namespace) containing:
+-             cfg.framework.name: Identifier string (e.g. "InternVLA-M1")
+-    Returns:
+-        nn.Module: Instantiated framework model.
+-    """
+-
+-    if not hasattr(cfg.framework, "name"): 
+-        cfg.framework.name = cfg.framework.framework_py  # Backward compatibility for legacy config yaml
+-        
+-    if cfg.framework.name == "QwenOFT":
+-        from starVLA.model.framework.QwenOFT import Qwenvl_OFT
+-        return Qwenvl_OFT(cfg)
+-    elif cfg.framework.name == "QwenFast":
+-        from starVLA.model.framework.QwenFast import Qwenvl_Fast
+-        return Qwenvl_Fast(cfg)
+-
+-    # auto detect from registry
+-    framework_id = cfg.framework.name
+-    if framework_id not in FRAMEWORK_REGISTRY._registry:
+-        raise NotImplementedError(f"Framework {cfg.framework.name} is not implemented. Plz, python yourframework_py to specify framework module.")
+-    
+-    MODLE_CLASS = FRAMEWORK_REGISTRY[framework_id]
+-    return MODLE_CLASS(cfg)
++    if cfg.framework.name != "VLA_JEPA":
++        raise ValueError("This fork trains VLA_JEPA only")
++    from .VLA_JEPA import VLA_JEPA
++    return VLA_JEPA(cfg)
+ 
+ __all__ = ["build_framework", "FRAMEWORK_REGISTRY"]

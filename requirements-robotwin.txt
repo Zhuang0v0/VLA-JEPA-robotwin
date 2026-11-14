@@ -1,0 +1,16 @@
+# Install torch==2.6.0 and torchvision==0.21.0 for the selected CUDA first.
+# FlashAttention2 must match torch/CUDA/Python/CXX11 ABI; see README.
+transformers==4.57.0
+accelerate==1.5.2
+diffusers==0.35.1
+numpy==1.26.4
+scipy>=1.10,<2
+pillow>=10
+omegaconf==2.3.0
+einops>=0.8
+qwen-vl-utils
+rich
+timm
+av==12.3.0
+pyarrow==14.0.1
+PyYAML>=6
