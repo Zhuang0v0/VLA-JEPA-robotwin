@@ -135,6 +135,8 @@ def resize_images(images, target_size=(224, 224)):
     :param target_size: target size (width, height) after resizing.
     :return: resized images list, keeping the original nested structure.
     """
+    if isinstance(target_size, int):
+        target_size = (target_size, target_size)
     if isinstance(images, Image.Image):  # if it is a single PIL image
         return images.resize(target_size)
     elif isinstance(images, list):  # if it is a list, recursively process each element

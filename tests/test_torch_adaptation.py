@@ -21,6 +21,13 @@ class ToyModel(nn.Module):
         self.action_model.model = nn.Linear(4, 4)
 
 class TransferTests(unittest.TestCase):
+    def test_resize_nested_images_accepts_integer_and_tuple(self):
+        from PIL import Image
+        from starVLA.training.trainer_utils.trainer_tools import resize_images
+        images = [[Image.new('RGB', (64, 32)) for _ in range(3)]]
+        self.assertEqual(resize_images(images, 224)[0][2].size, (224, 224))
+        self.assertEqual(resize_images(images, (48, 24))[0][0].size, (48, 24))
+
     def test_adapted_model_module_imports(self):
         from starVLA.model.framework.VLA_JEPA import VLA_JEPA
         self.assertTrue(callable(VLA_JEPA))
