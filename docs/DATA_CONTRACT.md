@@ -75,3 +75,5 @@ python -m robotwin_adapt.finalize_staged --root /data/robotwin_eef \
 43个分片全部完成才能合并。损坏视频默认失败。需要过滤时，先用 `video_integrity` 做审计；必须满足本地 SHA 与官方缓存 ETag 相同，且严格 FFmpeg 解码也报 InvalidData。人工复核输出后给转换器传 `--reject-invalid-video --rejection-allowlist /results/review.json`；只允许清单中的 task/episode/SHA，整条轨迹排除，不补帧。过滤记录与最后实际训练数量必须在实验中报告。
 
 发布轨迹没有原始场景 seed/物体位姿，不能直接重建其原场景。`verify_control` 在固定模拟器生成 click_bell、press_stapler 专家轨迹，同 seed 分别执行原生 EEF 及当前 anchor 相对编码/解码回放，并检查三路真实 RGB。成功收据明确标记 `published_scene_reconstruction=false`。数据放行要求全量离线审计与这两种控制回放均成功；它们不能代替训练后策略评测。
+
+专家初态筛选允许拒绝 `UnStableError`，以及有完整证据的“非空候选全部返回Failure”。后者通过观察固定模拟器的规划器返回值分类，不修改成功轨迹或成功判据。缺失目标但没有上述证据、空候选、未知状态及运行异常仍报错。控制回放和评测 seed bank 共用此规则，规则版本写入协议及收据；策略 rollout 自身的失败不触发换 seed。

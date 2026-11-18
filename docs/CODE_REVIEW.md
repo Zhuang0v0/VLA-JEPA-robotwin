@@ -26,5 +26,5 @@
 - **P1，已修正代码，待真实控制验收**：固定 RoboTwin `_trans_endpose` 通过 `transforms3d.mat2quat` 返回 wxyz，原适配器将环境数组直接当 xyzw，会让旋转观测和控制目标错误。现在 importer/observation 转为内部 xyzw，take_action 前转回 wxyz；单元测试覆盖双臂往返。控制成功仍须由实际模拟器回放证明。
 - **P2，已落实**：随机采样压缩 episode 会反复解压全部三路视频。新增每 episode `.npy` mmap 布局并保留原 NPZ 接口。
 - **P1，已落实门槛**：源码/资产下载及文件 shape 检查不能证明控制语义。转换输出始终未验收；只有43任务离线检查完整覆盖、两个指定训练任务的 native/relative 两种实际控制均成功，才生成正式 manifest。空 replay、失败 replay、离线覆盖缺失均被测试拒绝。
-- **P2，已修正并测试**：seed bank 原先将所有异常都当作无效场景换 seed，可能掩盖缺失资产或运行环境故障。现在只捕获固定模拟器的 UnStableError，其他异常立即停止；两种路径均有回归测试。
+- **P2，已修正并测试**：seed bank 原先将所有异常都当作无效场景换 seed，可能掩盖缺失资产或运行环境故障。现在只捕获固定模拟器的 UnStableError，以及有完整候选规划Failure证据的 ExpertPlanningFailure；其他异常立即停止。新规则覆盖专家初态筛选，策略 rollout 失败不换 seed。
 - **数据事实，需在实验报告披露**：公开 action 为下一观测末端状态标签，缺少原场景 seed/物体位姿，且部分官方源视频无法正常解码。离线转换与新专家回放的验证范围分别记录，过滤须有官方 SHA、第二解码器及明确清单，不补帧、不声称重建了发布场景。

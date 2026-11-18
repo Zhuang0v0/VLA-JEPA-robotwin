@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 from .checkpoint import sha256_file
 from .data import HELD_OUT
+from .expert_validation import EXPERT_SEED_FILTER, ExpertPlanningFailure, guard_expert_planning
 
 def environment_config(root):
     def read(path):
@@ -58,7 +59,8 @@ def protocol(root, zero_wam):
         expected = zero_wam / 'evaluation/robotwin/envs' / f'{task}.py'
         if sha256_file(root / 'envs' / f'{task}.py') != sha256_file(expected):
             raise ValueError(f'Install Zero-WAM success condition for {task} before evaluation')
-    return {'robotwin_revision': revision, 'files_sha256': hashes, 'task_config': 'demo_clean'}
+    return {'robotwin_revision': revision, 'files_sha256': hashes, 'task_config': 'demo_clean',
+            'expert_seed_filter': EXPERT_SEED_FILTER}
 
 def make_env(task):
     return getattr(importlib.import_module(f'envs.{task}'), task)()
@@ -82,6 +84,7 @@ def prepare_bank(options, config, fingerprint):
                 kwargs = dict(config, task_name=task)
                 try:
                     env.setup_demo(now_ep_num=len(accepted), seed=candidate, is_test=True, **kwargs)
+                    guard_expert_planning(env)
                     episode_info = env.play_once()
                     valid = bool(env.plan_success and env.check_success())
                     if valid:
@@ -89,9 +92,10 @@ def prepare_bank(options, config, fingerprint):
                         instruction = descriptions[0]['seen'][0]
                     else:
                         bank['rejected'].append({'task': task, 'seed': seed, 'episode_seed': candidate, 'reason': 'expert_failed'})
-                except UnStableError as error:
+                except (UnStableError, ExpertPlanningFailure) as error:
                     valid = False
-                    bank['rejected'].append({'task': task, 'seed': seed, 'episode_seed': candidate, 'reason': repr(error)})
+                    bank['rejected'].append({'task': task, 'seed': seed, 'episode_seed': candidate,
+                        'reason': repr(error), 'planner_evidence': getattr(error, 'diagnostics', [])})
                 finally:
                     env.close_env()
                 if valid:

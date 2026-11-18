@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 from robotwin_adapt import eval_robotwin
+from robotwin_adapt.expert_validation import ExpertPlanningFailure
 
 
 class UnStableError(Exception):
@@ -37,12 +38,15 @@ class SeedBankFailureTests(unittest.TestCase):
             with patch.dict(sys.modules,{'description.utils.generate_episode_instructions':descriptions,
                                          'envs.utils.create_actor':actors}), \
                  patch.object(eval_robotwin,'HELD_OUT',{'task'}), \
-                 patch.object(eval_robotwin,'make_env',return_value=environment):
-                if isinstance(first_error,UnStableError):
+                 patch.object(eval_robotwin,'make_env',return_value=environment), \
+                 patch.object(eval_robotwin,'guard_expert_planning'):
+                if isinstance(first_error,(UnStableError,ExpertPlanningFailure)):
                     eval_robotwin.prepare_bank(options,{}, {})
                     bank=json.loads(target.read_text())
                     self.assertEqual(environment.calls,2)
                     self.assertEqual(len(bank['rejected']),1)
+                    if isinstance(first_error,ExpertPlanningFailure):
+                        self.assertEqual(bank['rejected'][0]['planner_evidence'],first_error.diagnostics)
                 else:
                     with self.assertRaisesRegex(RuntimeError,'missing asset'):
                         eval_robotwin.prepare_bank(options,{}, {})
@@ -55,6 +59,9 @@ class SeedBankFailureTests(unittest.TestCase):
 
     def test_known_unstable_scene_can_reject_seed(self):
         self.execute(UnStableError('unstable object'))
+
+    def test_confirmed_expert_plan_rejection_can_replace_seed(self):
+        self.execute(ExpertPlanningFailure([{'arm':'left','candidates':10,'status_counts':{'Failure':10}}]))
 
 
 if __name__=='__main__': unittest.main()

@@ -21,4 +21,4 @@ ls /usr/share/vulkan/icd.d || true
 "$SIM/bin/python" -c 'import torch; assert torch.cuda.is_available(); from curobo.wrap.reacher.motion_gen import MotionGen; print("CUROBO_GPU_IMPORT_PASS")'
 touch "$ROOT/robotwin_training/20261115/CUROBO_READY"
 cd "$ROOT/robotwin_training/20261115/code"
-"$SIM/bin/python" -m robotwin_adapt.verify_control --robotwin-root "$ROOT/code/RoboTwin" --output "$ROOT/robotwin_training/20261115/control-replay"
+"$SIM/bin/python" -m robotwin_adapt.verify_control --robotwin-root "$ROOT/code/RoboTwin" --output "${CONTROL_OUTPUT:-$ROOT/robotwin_training/20261115/control-replay}"

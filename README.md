@@ -2,7 +2,7 @@
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
-**状态：完整预训练模型的合成输入 GPU 前反向/推理已通过，模型环境及独立模拟器环境各通过34项回归测试。43任务2143条真实发布数据已完成转换，专家控制回放、真实数据训练及 RoboTwin rollout 尚未完成。** 具体证据见 [VALIDATION](docs/VALIDATION.md) 和 [补齐进度](docs/SETUP_PROGRESS_20261118.md)。
+**状态：完整预训练模型的合成输入 GPU 前反向/推理已通过，模拟器环境最新40项回归通过。43任务2143条真实数据转换完成；SAPIEN RT渲染、click_bell原生/相对两种回放通过。press_stapler首个初态专家规划失败，已诊断并修正初态筛选，待完整回放重跑。真实数据训练及 RoboTwin rollout 尚未完成。** 具体证据见 [VALIDATION](docs/VALIDATION.md) 和 [补齐进度](docs/SETUP_PROGRESS_20261118.md)。
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 

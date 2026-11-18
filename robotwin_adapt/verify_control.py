@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import numpy as np
 from .actions import encode_relative, decode_relative, reorder_quaternions
+from .expert_validation import EXPERT_SEED_FILTER, ExpertPlanningFailure, guard_expert_planning
 
 def native_state(environment):
     robot = environment.robot
@@ -46,10 +47,12 @@ def main():
                               for camera in ('head_camera','left_camera','right_camera')}
                 states.append(native_state(environment))
                 environment._take_picture=lambda: states.append(native_state(environment))
+                guard_expert_planning(environment)
                 environment.play_once()
                 success=bool(environment.plan_success and environment.check_success())
-            except UnStableError as error:
-                rejected_seeds.append({'seed':seed,'reason':repr(error)})
+            except (UnStableError, ExpertPlanningFailure) as error:
+                rejected_seeds.append({'seed':seed,'reason':repr(error),
+                                       'planner_evidence':getattr(error,'diagnostics',[])})
                 continue
             finally:
                 environment.close_env()
@@ -88,10 +91,10 @@ def main():
                 environment.close_env()
         results.append({'task':task,'seed':seed,'captured_states':len(states),
                         'rgb_shapes':image_shapes,'replays':replay_results,
-                        'rejected_unstable_seeds':rejected_seeds})
+                        'rejected_expert_seeds':rejected_seeds})
         (output/'progress.json').write_text(json.dumps(results,indent=2))
     (output/'PASS.json').write_text(json.dumps({'success':True,'scope':'fresh_expert_native_vs_relative_roundtrip',
         'published_scene_reconstruction':False,'native_quaternion_order':'wxyz',
-        'internal_quaternion_order':'xyzw','results':results},indent=2))
+        'internal_quaternion_order':'xyzw','expert_seed_filter':EXPERT_SEED_FILTER,'results':results},indent=2))
 
 if __name__=='__main__': main()

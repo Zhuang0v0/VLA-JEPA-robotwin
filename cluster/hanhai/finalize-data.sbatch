@@ -11,7 +11,7 @@
 set -Eeuo pipefail
 ROOT=/home/dengjjgroup/zhuangxy/vlajepa_context_scaling
 cd "$ROOT/robotwin_training/20261115/code"
-"$ROOT/eval/envs/model/bin/python" -m robotwin_adapt.finalize_staged --root "$ROOT/data/robotwin_eef" --control-receipt "$ROOT/robotwin_training/20261115/control-replay/PASS.json"
+"$ROOT/eval/envs/model/bin/python" -m robotwin_adapt.finalize_staged --root "$ROOT/data/robotwin_eef" --control-receipt "${CONTROL_RECEIPT:-$ROOT/robotwin_training/20261115/control-replay/PASS.json}"
 if [[ -z "${PREFLIGHT_JOB:-}" || -z "${SMOKE_JOB:-}" || -z "${FULL_JOB:-}" ]]; then
   echo 'Data accepted. Training job IDs were not supplied; no training holds changed.'
   exit 0
