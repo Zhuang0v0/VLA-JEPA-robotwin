@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
-from robotwin_adapt.actions import encode_relative, decode_relative
+from robotwin_adapt.actions import encode_relative, decode_relative, reorder_quaternions
 from robotwin_adapt.data import HELD_OUT, CAMERAS, EpisodeDataset, fit_statistics, read_manifest, valid_starts
 from robotwin_adapt.summarize import summarize
 
@@ -15,6 +15,13 @@ def pose(count=1):
     return result
 
 class ActionTests(unittest.TestCase):
+    def test_native_quaternion_boundary(self):
+        native = pose(2)
+        native[:, 3:7] = native[:, 11:15] = [1, 0, 0, 0]
+        internal = reorder_quaternions(native, 'wxyz', 'xyzw')
+        np.testing.assert_array_equal(internal[:, 3:7], [[0,0,0,1], [0,0,0,1]])
+        np.testing.assert_array_equal(reorder_quaternions(internal, 'xyzw', 'wxyz'), native)
+
     def test_round_trip_both_arms(self):
         rng = np.random.default_rng(5)
         anchor, targets = pose()[0], pose(7)
@@ -65,6 +72,17 @@ class DataTests(unittest.TestCase):
     def test_complete_windows_only(self):
         self.assertEqual(list(valid_starts(10, 8, 7)), [0, 1, 2])
         self.assertEqual(list(valid_starts(7, 8, 7)), [])
+
+    def test_mmap_episode_directory(self):
+        from robotwin_adapt.data import load_episode
+        folder = self.root / 'mmap-episode'
+        folder.mkdir()
+        with np.load(self.root / 'ep.npz') as source:
+            for key in source.files:
+                np.save(folder/(key+'.npy'), source[key])
+        data = load_episode(folder)
+        self.assertIsInstance(data['cam_high'], np.memmap)
+        self.assertEqual(data['action'].shape, (10, 16))
 
     def test_future_images_not_policy_inputs_and_anchor_time(self):
         stats = {key: {'mean': [0]*16, 'std': [1]*16} for key in ('state', 'action')}

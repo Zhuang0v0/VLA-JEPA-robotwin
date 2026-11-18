@@ -40,7 +40,12 @@ def environment_config(root):
     return args
 
 def protocol(root, zero_wam):
-    revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    if (root / '.git').exists():
+        revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    else:
+        # Verified source archives carry a provenance file; no fabricated git history.
+        provenance = json.loads((root / 'SOURCE_PROVENANCE.json').read_text())
+        revision = provenance['commit']
     if not revision.startswith('2eeec322'):
         raise ValueError('Expected RoboTwin revision 2eeec322')
     hashes = {}
@@ -60,6 +65,7 @@ def make_env(task):
 
 def prepare_bank(options, config, fingerprint):
     from description.utils.generate_episode_instructions import generate_episode_descriptions
+    from envs.utils.create_actor import UnStableError
     bank = {'protocol': fingerprint, 'accepted_seeds': {}, 'instructions': {}, 'rejected': []}
     for seed in options.seeds:
         seed_key = str(seed)
@@ -83,7 +89,7 @@ def prepare_bank(options, config, fingerprint):
                         instruction = descriptions[0]['seen'][0]
                     else:
                         bank['rejected'].append({'task': task, 'seed': seed, 'episode_seed': candidate, 'reason': 'expert_failed'})
-                except Exception as error:
+                except UnStableError as error:
                     valid = False
                     bank['rejected'].append({'task': task, 'seed': seed, 'episode_seed': candidate, 'reason': repr(error)})
                 finally:

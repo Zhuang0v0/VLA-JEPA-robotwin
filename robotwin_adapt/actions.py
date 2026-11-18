@@ -2,6 +2,17 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+def reorder_quaternions(value, source, target):
+    """Convert native RoboTwin wxyz to internal xyzw, or the inverse."""
+    if source not in ('xyzw', 'wxyz') or target not in ('xyzw', 'wxyz'):
+        raise ValueError('Unknown quaternion convention')
+    output = validate_eef(value).copy()
+    if source != target:
+        for start in (3, 11):
+            order = [1, 2, 3, 0] if source == 'wxyz' else [3, 0, 1, 2]
+            output[..., start:start+4] = output[..., [start+i for i in order]]
+    return output.astype(np.float32)
+
 def validate_eef(value):
     value = np.asarray(value, dtype=np.float64)
     if value.shape[-1] != 16 or not np.isfinite(value).all():

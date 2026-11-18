@@ -2,7 +2,7 @@
 
 不能根据`observation.state`列名推断其为末端状态。若原数据只有关节角，须用对应机器人FK或采集endpose得到末端状态，不能重命名关节列。
 
-每episode NPZ：state/action均为float [N,16]；timestamp为严格递增的等间隔[N]；cam_high/cam_left_wrist/cam_right_wrist均为uint8 RGB [N,H,W,3]。
+每episode NPZ 或包含同名 `.npy` 的目录：state/action均为float [N,16]；timestamp为严格递增的等间隔[N]；cam_high/cam_left_wrist/cam_right_wrist均为uint8 RGB [N,H,W,3]。目录格式通过 `mmap_mode='r'` 读取，避免每次随机采样解压完整视频。
 
 16维依次为left xyz、left quaternion xyzw、left gripper、right xyz、right quaternion xyzw、right gripper。位置米、单位四元数、RoboTwin EEF接口统一夹爪标度，训练/部署一致。时间契约为obs[t] → action[t] → obs[t+1]。
 
@@ -55,3 +55,23 @@ fps20仅示例，必须填实际控制频率。alignment_verified=true表示已�
 动作相对窗口首状态编码，部署相对重规划当前状态解码。一个chunk执行多步时沿用原anchor，不能每步更换anchor再重复解码。默认重规划每次执行1步。
 
 统计量为所有完整训练窗口的流式mean/std；零方差std置1。它不同于Zero-WAM quantile规范，不能直接复用旧统计量。尾部不足完整窗口直接丢弃，不做无mask的padding监督。
+
+## 已发布 HumanGen RoboTwin 的转换
+
+固定 RoboTwin 源码通过 `transforms3d.mat2quat` 返回 **wxyz**。发布的末端数组按该原生顺序导入；转换器和 policy 边界显式换为内部 xyzw，执行前换回 wxyz。
+
+实际下载50任务2499条，43训练任务原始2149条。`place_object_stand` 只有49条，不能按过期的 info.json 总数推断存在的 episode。`convert_humangen` 只遍历实际 parquet 和视频，逐轨迹检查 `action[:-1] == state[1:]`、完整窗口动作往返及三相机 PTS，输出 `staged_manifest.json` 和离线审计。50 FPS 是导出序列的时间索引，不等于已证明控制器每条命令的物理执行频率。
+
+```bash
+python -m robotwin_adapt.convert_humangen \
+  --source /data/HumanGen/robotwin_data --output /data/robotwin_eef/shards/click_bell \
+  --task click_bell
+python -m robotwin_adapt.merge_staged --root /data/robotwin_eef
+python -m robotwin_adapt.verify_control --robotwin-root /opt/RoboTwin --output /results/control-replay
+python -m robotwin_adapt.finalize_staged --root /data/robotwin_eef \
+  --control-receipt /results/control-replay/PASS.json
+```
+
+43个分片全部完成才能合并。损坏视频默认失败。需要过滤时，先用 `video_integrity` 做审计；必须满足本地 SHA 与官方缓存 ETag 相同，且严格 FFmpeg 解码也报 InvalidData。人工复核输出后给转换器传 `--reject-invalid-video --rejection-allowlist /results/review.json`；只允许清单中的 task/episode/SHA，整条轨迹排除，不补帧。过滤记录与最后实际训练数量必须在实验中报告。
+
+发布轨迹没有原始场景 seed/物体位姿，不能直接重建其原场景。`verify_control` 在固定模拟器生成 click_bell、press_stapler 专家轨迹，同 seed 分别执行原生 EEF 及当前 anchor 相对编码/解码回放，并检查三路真实 RGB。成功收据明确标记 `published_scene_reconstruction=false`。数据放行要求全量离线审计与这两种控制回放均成功；它们不能代替训练后策略评测。

@@ -1,5 +1,23 @@
 # 瀚海提交记录：2026-11-15
 
+## 2026-11-18补齐
+
+当前状态及实际收据见 [SETUP_PROGRESS_20261118](../../docs/SETUP_PROGRESS_20261118.md)。旧作业失败、取消记录保留，不代表后来修复的验证仍然失败。
+
+新增准备脚本：
+
+- `sim-env.sbatch`：独立模拟器环境；以 `.pth` 搜索路径复用模型 PyTorch，不向已有 LIBERO 环境安装依赖。
+- `curobo-build.sbatch`：固定 NVlabs/CuRobo v0.7.6 源码的五个 CUDA 扩展；源码应先放到 `robotwin_training/vendor/curobo`。CPU 只检查构建，MotionGen 的 CUDA 导入由 GPU 回放验证。
+- `assets.sbatch`、`vulkan-user.sbatch`：官方资产 revision/SHA 收据、用户目录 Vulkan 加载器；不使用 sudo。
+- `sim-stack-check.sbatch`：在 simulator Python 中执行相同代码回归及 `pip check`。
+- `render-probe.sbatch`、`render_probe.py`：真实 GPU 的 SAPIEN RT 渲染检查。部署时将 probe 复制到运行目录的 `robotwin_render_probe.py`。
+- `video-audit-all.sbatch`：按冻结的 `train_tasks.txt` 将43任务分为四个 CPU 分片，双解码器核查异常视频。合并并复核报告后放到运行目录 `video_integrity_review.json`。
+- `convert-all.sbatch`：四工作进程转换43任务；`convert-missing.sbatch` 可按冻结的 missing_train_tasks.txt 恢复独立任务，不能与仍在转换同一任务的进程重叠。`merge-staged.sbatch` 仅在43个分片齐全后合并，仍不放行训练。
+- `control-replay.sbatch`：两个训练任务的新专家轨迹，在同 seed 上验证原生及相对动作往返控制和三路 RGB。
+- `finalize-data.sbatch`：全量离线检查及真实控制成功后才生成已验收 manifest。可选通过 `sbatch --export=ALL,PREFLIGHT_JOB=...,SMOKE_JOB=...,FULL_JOB=...` 指定既有训练链；未提供则不修改任何训练挂起状态。遇到管理员挂起会记录 `TRAINING_RELEASE_BLOCKED.json`，完整训练保留挂起。
+
+这些脚本固定当前瀚海目录。重新部署时须修改根目录、日志路径和环境路径；先建立运行目录及 logs，再提交。不要直接重复执行历史 submit.sh。训练只申请一张 A100；RT 渲染及控制也只各申请一张。依赖已失败的普通准备作业应修复后重新提交并重连下游；管理员挂起须由集群管理员处理。
+
 ## 2026-11-17更新
 
 - CPU 1340930完成，25项测试通过。

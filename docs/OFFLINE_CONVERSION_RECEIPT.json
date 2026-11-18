@@ -1,0 +1,15 @@
+{
+  "episodes": 2143,
+  "training_tasks": 43,
+  "rejected_episodes": 6,
+  "contract": {
+    "state": "eef_absolute_xyzw_16",
+    "action": "eef_absolute_xyzw_16",
+    "alignment": "obs_t_before_action_t",
+    "alignment_verified": false,
+    "control_replay_verified": false,
+    "fps": 50,
+    "color": "RGB"
+  },
+  "accepted_training_manifest_exists": false
+}

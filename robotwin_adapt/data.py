@@ -9,7 +9,7 @@ CAMERAS = ('cam_high', 'cam_left_wrist', 'cam_right_wrist')
 HELD_OUT = frozenset(('place_object_scale', 'stamp_seal', 'open_microwave',
     'move_stapler_pad', 'place_bread_basket', 'place_empty_cup', 'stack_blocks_three'))
 
-def read_manifest(path, expected_tasks=43):
+def read_manifest(path, expected_tasks=43, require_alignment_verified=True):
     path = Path(path).resolve()
     document = json.loads(path.read_text(encoding='utf-8'))
     contract = document['contract']
@@ -17,7 +17,7 @@ def read_manifest(path, expected_tasks=43):
                 'alignment': 'obs_t_before_action_t', 'color': 'RGB'}
     if any(contract.get(key) != value for key, value in required.items()):
         raise ValueError(f'Contract must explicitly declare {required}')
-    if contract.get('alignment_verified') is not True or float(contract.get('fps', 0)) <= 0:
+    if (require_alignment_verified and contract.get('alignment_verified') is not True) or float(contract.get('fps', 0)) <= 0:
         raise ValueError('Verified alignment and positive control fps required')
     episodes = document['episodes']
     tasks = {episode['task'] for episode in episodes}
@@ -35,8 +35,13 @@ def read_manifest(path, expected_tasks=43):
     return document
 
 def load_episode(path):
-    with np.load(path, allow_pickle=False) as source:
-        data = {key: source[key] for key in ('state', 'action', 'timestamp', *CAMERAS)}
+    path = Path(path)
+    keys = ('state', 'action', 'timestamp', *CAMERAS)
+    if path.is_dir():
+        data = {key: np.load(path / (key+'.npy'), mmap_mode='r', allow_pickle=False) for key in keys}
+    else:
+        with np.load(path, allow_pickle=False) as source:
+            data = {key: source[key] for key in keys}
     length = len(data['state'])
     for key in ('state', 'action'):
         validate_eef(data[key])

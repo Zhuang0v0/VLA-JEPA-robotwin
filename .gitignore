@@ -10,6 +10,7 @@ checkpoints/
 *.pth
 *.safetensors
 *.npz
+*.npy
 .env
 .private/
 *.log

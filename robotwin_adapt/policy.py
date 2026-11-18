@@ -4,14 +4,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import torch
-from .actions import normalize, denormalize, decode_relative
+from .actions import normalize, denormalize, decode_relative, reorder_quaternions
 from .data import CAMERAS
 from .runtime import build_model, read_saved_config
 
 def observation_state(observation):
     pose = observation['endpose']
-    return np.concatenate((np.asarray(pose['left_endpose']), [pose['left_gripper']],
+    native = np.concatenate((np.asarray(pose['left_endpose']), [pose['left_gripper']],
                            np.asarray(pose['right_endpose']), [pose['right_gripper']])).astype(np.float32)
+    return reorder_quaternions(native, 'wxyz', 'xyzw')
 
 def observation_images(observation):
     cameras = observation['observation']
@@ -45,7 +46,7 @@ def execute_prediction(task_env, policy, instruction, execute_steps=1):
     for target in targets:
         if task_env.take_action_cnt >= task_env.step_lim:
             break
-        task_env.take_action(target, action_type='ee')
+        task_env.take_action(reorder_quaternions(target, 'xyzw', 'wxyz'), action_type='ee')
         if getattr(task_env, 'eval_success', False) or task_env.check_success():
             return True
     return False

@@ -13,6 +13,7 @@ def sample_video(path, timestamps, offset, tolerance):
     import av
     frames, times = [], []
     with av.open(str(path)) as container:
+        container.streams.video[0].codec_context.thread_count = 2
         for frame in container.decode(video=0):
             if frame.time is None:
                 raise ValueError('Video has no presentation timestamps')

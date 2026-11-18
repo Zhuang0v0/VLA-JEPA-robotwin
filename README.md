@@ -2,7 +2,7 @@
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
-**状态：研究实现与验证工具。尚未完成真实数据专家回放、完整模型GPU训练或模拟器rollout，不能据此报告成功率或宣称严格复现。** 具体证据见 [VALIDATION](docs/VALIDATION.md)。
+**状态：完整预训练模型的合成输入 GPU 前反向/推理已通过，模型环境及独立模拟器环境各通过34项回归测试。43任务2143条真实发布数据已完成转换，专家控制回放、真实数据训练及 RoboTwin rollout 尚未完成。** 具体证据见 [VALIDATION](docs/VALIDATION.md) 和 [补齐进度](docs/SETUP_PROGRESS_20261118.md)。
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
@@ -19,7 +19,7 @@
 | 动作内部DiT | 加载兼容权重 | 整个动作模块重置 |
 | 动作encoder/decoder/state encoder | 按新语义整模块重置，即使部分张量同形状 | 随动作模块重置 |
 
-三视角固定为high、left wrist、right wrist。单路V-JEPA2输出1024维，拼接后3072维。双臂动作/状态各16维，每臂xyz+xyzw四元数+gripper。位置差保留世界坐标轴，旋转差为R_anchor^-1 R_target；训练和部署都以每次重规划当前状态作参考，非Zero-WAM的episode初始参考。
+三视角固定为high、left wrist、right wrist。单路V-JEPA2输出1024维，拼接后3072维。双臂动作/状态内部各16维，每臂xyz+xyzw四元数+gripper。固定 RoboTwin 版本的原生顺序是 **wxyz**，在数据导入、环境观测、执行命令三个边界显式转换。位置差保留世界坐标轴，旋转差为R_anchor^-1 R_target；训练和部署都以每次重规划当前状态作参考，非Zero-WAM的episode初始参考。
 
 默认WM上下文`causal_prefix`逐tubelet编码原始帧前缀，完整视频只供target；`legacy`可对照。因果性按tubelet边界定义，不是逐原始帧。三视角、动作改造和因果目标都需要重新适配。
 
@@ -32,7 +32,7 @@ python -m pip install -r requirements-robotwin.txt
 python -m pip install -e . --no-deps
 ```
 
-模型和RoboTwin/SAPIEN依赖须单独验证；本版rollout是进程内接口，需要同一环境满足两者。不能默认LIBERO环境可直接运行RoboTwin。保留的transformers4.57.0与上游接口一致，完整GPU冒烟仍待完成。
+模型和RoboTwin/SAPIEN依赖须单独验证；本版rollout是进程内接口，需要同一环境满足两者。瀚海使用独立 simulator venv，通过搜索路径复用模型环境的 PyTorch；安装 SAPIEN3.0.0b1、mplib0.2.1、CuRobo0.7.6及用户态 Vulkan 加载器。基础导入、34项代码测试和 pip check 已通过；CuRobo 的五个 CUDA 扩展已编译，实际 GPU 导入、RT 渲染及控制仍待分配 GPU 后验证。
 
 准备VLA-JEPA Pretrain、Qwen3-VL-2B-Instruct、vjepa2-vitl-fpc64-256。使用RoboTwin原始RGB/状态/动作，不使用Wan latent。先完成[数据契约](docs/DATA_CONTRACT.md)，再填写`configs/robotwin.yaml`的本地路径。
 
@@ -44,7 +44,7 @@ python -m robotwin_adapt.train --config configs/robotwin.yaml --preflight-only
 accelerate launch --num_processes 1 -m robotwin_adapt.train --config configs/robotwin.yaml
 ```
 
-预检强制43任务、7任务隔离、完整时间窗口，重算训练统计量。NPZ按episode加载并缓存最后一个episode，适合先核查；大规模随机采样前应测I/O并实现等价分片缓存。
+预检强制43任务、7任务隔离、完整时间窗口，重算训练统计量。公开 HumanGen 数据使用 `convert_humangen` 分片转换为每 episode 的内存映射 `.npy`，保留 NPZ 小样本接口。视频 PTS、next-state 标签关系和动作往返逐轨迹检查；源视频损坏须核对官方 SHA、第二解码器及明确清单，整条轨迹过滤并记录。流程见[数据契约](docs/DATA_CONTRACT.md)。
 
 配置中的30K更新、LR、batch与warmup是待验证起点，不是论文复现配方。每次运行保存模型配置、统计量、源权重哈希与加载/重置清单。当前`.pt`只保存模型快照，不含优化器续训状态，不提供精确resume。
 

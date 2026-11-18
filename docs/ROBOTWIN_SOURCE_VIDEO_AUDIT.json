@@ -1,0 +1,76 @@
+{
+  "complete": true,
+  "checked_videos": 6447,
+  "findings": [
+    {
+      "video": "pick_dual_bottles-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_right_wrist/episode_000610.mp4",
+      "sha256": "ea898a3dc86225a398436d31c069434f939aba0e6f2dde1dd28970388f3c3fbe",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "ea898a3dc86225a398436d31c069434f939aba0e6f2dde1dd28970388f3c3fbe",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x560b0c882280] [dec:libdav1d @ 0x560b0c873780] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x560b0c882280] [dec:libdav1d @ 0x560b0c873780] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x560b0c882280] [dec:libdav1d @ 0x560b0c873780] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x560b0c882280] [dec:libdav1d @ 0x560b0c873780] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "pick_dual_bottles",
+      "episode": 610
+    },
+    {
+      "video": "pick_dual_bottles-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_right_wrist/episode_000992.mp4",
+      "sha256": "01854a10094c5a32912306762d63125251bd90e9c9828313e7ec21da90cd5481",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "01854a10094c5a32912306762d63125251bd90e9c9828313e7ec21da90cd5481",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x55c41c73f380] [dec:libdav1d @ 0x55c41c74f000] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55c41c73f380] [dec:libdav1d @ 0x55c41c74f000] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55c41c73f380] [dec:libdav1d @ 0x55c41c74f000] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x55c41c73f380] [dec:libdav1d @ 0x55c41c74f000] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "pick_dual_bottles",
+      "episode": 992
+    },
+    {
+      "video": "grab_roller-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_left_wrist/episode_000760.mp4",
+      "sha256": "358c5ab2e8e118a209ab678c8fdc561a7f8daa9af1b84d014876abc84286f2fe",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "358c5ab2e8e118a209ab678c8fdc561a7f8daa9af1b84d014876abc84286f2fe",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x555fd8ce1c80] [dec:libdav1d @ 0x555fd8cd48c0] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x555fd8ce1c80] [dec:libdav1d @ 0x555fd8cd48c0] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x555fd8ce1c80] [dec:libdav1d @ 0x555fd8cd48c0] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x555fd8ce1c80] [dec:libdav1d @ 0x555fd8cd48c0] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "grab_roller",
+      "episode": 760
+    },
+    {
+      "video": "lift_pot-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_left_wrist/episode_000472.mp4",
+      "sha256": "dbdfd15e50af1d210e6cf751ed8ec4298ce04de2f24e8ca2a9456d4b6182af40",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "dbdfd15e50af1d210e6cf751ed8ec4298ce04de2f24e8ca2a9456d4b6182af40",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x556c9b526c80] [dec:libdav1d @ 0x556c9b519980] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x556c9b526c80] [dec:libdav1d @ 0x556c9b519980] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x556c9b526c80] [dec:libdav1d @ 0x556c9b519980] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x556c9b526c80] [dec:libdav1d @ 0x556c9b519980] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "lift_pot",
+      "episode": 472
+    },
+    {
+      "video": "lift_pot-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_left_wrist/episode_000531.mp4",
+      "sha256": "ff44cc9f73cb04dc681b95af985f6ed662650485eb5c1d212bf19096bf5d2b72",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "ff44cc9f73cb04dc681b95af985f6ed662650485eb5c1d212bf19096bf5d2b72",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x55d72a2e01c0] [dec:libdav1d @ 0x55d72a2f0000] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55d72a2e01c0] [dec:libdav1d @ 0x55d72a2f0000] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55d72a2e01c0] [dec:libdav1d @ 0x55d72a2f0000] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x55d72a2e01c0] [dec:libdav1d @ 0x55d72a2f0000] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "lift_pot",
+      "episode": 531
+    },
+    {
+      "video": "open_laptop-demo_clean_collect_200-1000/videos/chunk-000/observation.images.cam_left_wrist/episode_000583.mp4",
+      "sha256": "06c65ecc631316683d807c7ffbd84391e72a834e06efead9788f1dd8556a587a",
+      "source_revision": "971d12e942bf101c0d47716f928b1c044d02ac71",
+      "official_etag": "06c65ecc631316683d807c7ffbd84391e72a834e06efead9788f1dd8556a587a",
+      "reason": "codec_invalid_data",
+      "error": "[Errno 1094995529] Invalid data found when processing input",
+      "secondary_decoder_error": "[vist#0:0/av1 @ 0x55a76fbd5a40] [dec:libdav1d @ 0x55a76fbe7000] Error submitting packet to decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55a76fbd5a40] [dec:libdav1d @ 0x55a76fbe7000] Error processing packet in decoder: Invalid data found when processing input\n[vist#0:0/av1 @ 0x55a76fbd5a40] [dec:libdav1d @ 0x55a76fbe7000] Task finished with error code: -1094995529 (Invalid data found when processing input)\n[vist#0:0/av1 @ 0x55a76fbd5a40] [dec:libdav1d @ 0x55a76fbe7000] Terminating thread with return code -1094995529 (Invalid data found when processing input)\n",
+      "task": "open_laptop",
+      "episode": 583
+    }
+  ],
+  "repository": "Robbyant-Research/HumanGen",
+  "source_training_episodes": 2149,
+  "rejected_trajectories": 6,
+  "expected_training_episodes": 2143
+}
