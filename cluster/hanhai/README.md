@@ -14,6 +14,7 @@
 - `video-audit-all.sbatch`：按冻结的 `train_tasks.txt` 将43任务分为四个 CPU 分片，双解码器核查异常视频。合并并复核报告后放到运行目录 `video_integrity_review.json`。
 - `convert-all.sbatch`：四工作进程转换43任务；`convert-missing.sbatch` 可按冻结的 missing_train_tasks.txt 恢复独立任务，不能与仍在转换同一任务的进程重叠。`merge-staged.sbatch` 仅在43个分片齐全后合并，仍不放行训练。
 - `control-replay.sbatch`：两个训练任务的新专家轨迹，在同 seed 上验证原生及相对动作往返控制和三路 RGB。
+- 回放重试可用 `--export=ALL,CONTROL_OUTPUT=/absolute/new-output` 保留旧证据；数据验收可用 `CONTROL_RECEIPT=/absolute/new-output/PASS.json` 指定对应的新收据。
 - `finalize-data.sbatch`：全量离线检查及真实控制成功后才生成已验收 manifest。可选通过 `sbatch --export=ALL,PREFLIGHT_JOB=...,SMOKE_JOB=...,FULL_JOB=...` 指定既有训练链；未提供则不修改任何训练挂起状态。遇到管理员挂起会记录 `TRAINING_RELEASE_BLOCKED.json`，完整训练保留挂起。
 
 这些脚本固定当前瀚海目录。重新部署时须修改根目录、日志路径和环境路径；先建立运行目录及 logs，再提交。不要直接重复执行历史 submit.sh。训练只申请一张 A100；RT 渲染及控制也只各申请一张。依赖已失败的普通准备作业应修复后重新提交并重连下游；管理员挂起须由集群管理员处理。
