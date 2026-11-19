@@ -1,5 +1,6 @@
 """Manifest-driven episodes: no tail padding, no held-out-task fitting."""
 import json
+import hashlib
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -9,7 +10,7 @@ CAMERAS = ('cam_high', 'cam_left_wrist', 'cam_right_wrist')
 HELD_OUT = frozenset(('place_object_scale', 'stamp_seal', 'open_microwave',
     'move_stapler_pad', 'place_bread_basket', 'place_empty_cup', 'stack_blocks_three'))
 
-def read_manifest(path, expected_tasks=43, require_alignment_verified=True):
+def read_manifest(path, expected_tasks=43, require_alignment_verified=True, resolve_paths=True):
     path = Path(path).resolve()
     document = json.loads(path.read_text(encoding='utf-8'))
     contract = document['contract']
@@ -28,11 +29,46 @@ def read_manifest(path, expected_tasks=43, require_alignment_verified=True):
     identifiers = [(entry['task'], entry['episode_id']) for entry in episodes]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError('Duplicate episodes')
+    resolved_parents = {}
     for entry in episodes:
         if not entry.get('instruction', '').strip():
             raise ValueError('Every episode needs a language instruction')
-        entry['path'] = str((path.parent / entry['path']).resolve())
+        if resolve_paths:
+            candidate = path.parent / entry['path']
+            if candidate.parent not in resolved_parents:
+                resolved_parents[candidate.parent] = candidate.parent.resolve()
+            candidate = resolved_parents[candidate.parent] / candidate.name
+            if candidate.name in ('', '.', '..') or candidate.is_symlink():
+                candidate = candidate.resolve()
+            entry['path'] = str(candidate)
     return document
+
+def read_preflight(report_path, manifest, frames=8, horizon=7, expected_tasks=43):
+    """Reuse validation metadata only for the exact manifest and window recipe."""
+    report = json.loads(Path(report_path).read_text())
+    if report.get('manifest_sha256') != hashlib.sha256(Path(manifest).read_bytes()).hexdigest():
+        raise ValueError('Preflight manifest hash mismatch')
+    document = read_manifest(manifest, expected_tasks, resolve_paths=False)
+    stats = report['statistics']
+    tasks = sorted({row['task'] for row in document['episodes']})
+    if (stats.get('method') != 'mean_std' or stats.get('video_frames') != frames
+        or stats.get('action_horizon') != horizon or stats['tasks'] != tasks
+        or stats['contract'] != document['contract']):
+        raise ValueError('Preflight recipe or data contract mismatch')
+    rows = report['episodes']
+    lengths = {(row['task'], row['episode_id']): row['rows'] for row in rows}
+    expected = {(row['task'], row['episode_id']) for row in document['episodes']}
+    if (len(lengths) != len(rows) or set(lengths) != expected
+        or any(type(length) is not int or length < 1 for length in lengths.values())):
+        raise ValueError('Preflight episode coverage mismatch')
+    windows = sum(len(valid_starts(length, frames, horizon)) for length in lengths.values())
+    if windows < 1 or windows != report['windows'] or stats['state']['count'] != windows or stats['action']['count'] != windows*horizon:
+        raise ValueError('Preflight sample counts mismatch')
+    for name in ('state', 'action'):
+        mean, std = np.asarray(stats[name]['mean']), np.asarray(stats[name]['std'])
+        if mean.shape != (16,) or std.shape != (16,) or not np.isfinite(mean).all() or not np.isfinite(std).all() or np.any(std <= 0):
+            raise ValueError('Invalid preflight statistics')
+    return report, lengths
 
 def load_episode(path):
     path = Path(path)
@@ -63,28 +99,41 @@ def valid_starts(length, video_frames, action_horizon):
 
 class EpisodeDataset:
     def __init__(self, manifest, statistics, video_frames=8, action_horizon=7,
-                 expected_tasks=43, image_size=224, video_size=256):
+                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None):
         self.manifest = read_manifest(manifest, expected_tasks)
         self.statistics = statistics
         self.frames, self.horizon = video_frames, action_horizon
         self.image_size, self.video_size = image_size, video_size
         self.index = []
+        self.episode_lengths = {}
         self.cached_path, self.cached_data = None, None
         for episode in self.manifest['episodes']:
-            data = load_episode(episode['path'])
-            if not np.allclose(np.diff(data['timestamp']), 1 / self.manifest['contract']['fps'], atol=1e-4, rtol=1e-3):
-                raise ValueError('Control timestamps differ from declared fps; resampling must be explicit')
-            self.index.extend((episode, start) for start in valid_starts(len(data['state']), self.frames, self.horizon))
+            key = (episode['task'], episode['episode_id'])
+            if episode_lengths is None:
+                data = load_episode(episode['path'])
+                self.validate_timestamps(data)
+                length = len(data['state'])
+            else:
+                length = episode_lengths[key]
+            self.episode_lengths[key] = length
+            self.index.extend((episode, start) for start in valid_starts(length, self.frames, self.horizon))
         if not self.index:
             raise ValueError('No complete training windows')
 
     def __len__(self):
         return len(self.index)
 
+    def validate_timestamps(self, data):
+        if not np.allclose(np.diff(data['timestamp']), 1 / self.manifest['contract']['fps'], atol=1e-4, rtol=1e-3):
+            raise ValueError('Control timestamps differ from declared fps; resampling must be explicit')
+
     def __getitem__(self, index):
         episode, start = self.index[index]
         if episode['path'] != self.cached_path:
             self.cached_data = load_episode(episode['path'])
+            self.validate_timestamps(self.cached_data)
+            if len(self.cached_data['state']) != self.episode_lengths[(episode['task'], episode['episode_id'])]:
+                raise ValueError('Episode length changed after preflight')
             self.cached_path = episode['path']
         data = self.cached_data
         images, videos = [], []

@@ -10,13 +10,14 @@ from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from omegaconf import OmegaConf
 from .checkpoint import load_transfer, sha256_file
-from .data import EpisodeDataset, collate_examples, fit_statistics
-from .runtime import build_model, make_model_config
+from .data import EpisodeDataset, collate_examples, fit_statistics, read_preflight
+from .runtime import build_model, make_model_config, select_cuda_device
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
     parser.add_argument('--preflight-only', action='store_true', help='Validate split/data/stats; no model or GPU required')
+    parser.add_argument('--preflight-report', help='Reuse validated statistics and episode lengths for this exact manifest')
     args = parser.parse_args()
     settings = OmegaConf.load(args.config)
     output = Path(settings.output)
@@ -25,32 +26,46 @@ def main():
     print(json.dumps({'phase': 'starting', 'output': str(output),
                       'preflight_only': args.preflight_only}), flush=True)
     if args.preflight_only:
+        if args.preflight_report:
+            parser.error('Fresh preflight cannot reuse a preflight report')
         # Isolated output to avoid overwriting an existing run accidentally.
         output.mkdir(parents=True, exist_ok=False)
         stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon,
                                settings.expected_train_tasks, progress=statistics_progress)
         dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
-        (output / 'preflight.json').write_text(json.dumps({'windows': len(dataset), 'statistics': stats}, indent=2))
+        (output / 'preflight.json').write_text(json.dumps({'windows': len(dataset), 'statistics': stats,
+            'manifest_sha256': sha256_file(settings.manifest),
+            'episodes': [{'task': task, 'episode_id': episode_id, 'rows': rows}
+                         for (task, episode_id), rows in dataset.episode_lengths.items()]}, indent=2))
         print(json.dumps({'phase': 'preflight_complete', 'windows': len(dataset), 'output': str(output)}), flush=True)
         return
     accelerator = Accelerator(gradient_accumulation_steps=settings.gradient_accumulation_steps,
         mixed_precision='bf16', kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True)])
     if accelerator.device.type != 'cuda':
         raise RuntimeError('Training needs CUDA and the upstream FlashAttention2 dependencies')
-    torch.cuda.set_device(accelerator.device)
+    select_cuda_device(accelerator.device)
     set_seed(settings.seed)
+    cached = None
+    lengths = None
+    if args.preflight_report:
+        cached, lengths = read_preflight(args.preflight_report, settings.manifest,
+            settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+        print(json.dumps({'phase': 'preflight_reused', 'windows': cached['windows'],
+                          'report_sha256': sha256_file(args.preflight_report)}), flush=True)
     if accelerator.is_main_process:
         output.mkdir(parents=True, exist_ok=False)
-        stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon,
-                               settings.expected_train_tasks, progress=statistics_progress)
+        stats = cached['statistics'] if cached is not None else fit_statistics(settings.manifest,
+            settings.video_frames, settings.action_horizon, settings.expected_train_tasks, progress=statistics_progress)
         (output / 'statistics.json').write_text(json.dumps(stats, indent=2))
         OmegaConf.save(settings, output / 'settings.yaml')
         (output / 'provenance.json').write_text(json.dumps({'manifest_sha256': sha256_file(settings.manifest),
             'upstream': 'ec907778b4af46a45742baf5ebfb2e055560346e',
-            'initialization_only': True, 'human_demonstrations': False}, indent=2))
+            'initialization_only': True, 'human_demonstrations': False,
+            'preflight_report_sha256': sha256_file(args.preflight_report) if args.preflight_report else None}, indent=2))
     accelerator.wait_for_everyone()
     stats = json.loads((output / 'statistics.json').read_text())
-    dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+    dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon,
+                             settings.expected_train_tasks, episode_lengths=lengths)
     loader = DataLoader(dataset, batch_size=settings.batch_size, shuffle=True, num_workers=settings.num_workers,
                         collate_fn=collate_examples, drop_last=True)
     if not len(loader):

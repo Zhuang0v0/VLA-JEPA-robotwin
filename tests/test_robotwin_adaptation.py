@@ -1,11 +1,12 @@
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 from robotwin_adapt.actions import encode_relative, decode_relative, reorder_quaternions
-from robotwin_adapt.data import HELD_OUT, CAMERAS, EpisodeDataset, fit_statistics, read_manifest, valid_starts
+from robotwin_adapt.data import HELD_OUT, CAMERAS, EpisodeDataset, fit_statistics, read_manifest, read_preflight, valid_starts
 from robotwin_adapt.summarize import summarize
 
 def pose(count=1):
@@ -121,6 +122,69 @@ class DataTests(unittest.TestCase):
         self.assertEqual(stats['action']['count'], 21)
         self.assertAlmostEqual(stats['action']['mean'][0], 3.25)
         self.assertAlmostEqual(stats['state']['mean'][0], 1.0)
+
+    def preflight_report(self):
+        stats = fit_statistics(self.path, expected_tasks=1)
+        report = {'manifest_sha256': hashlib.sha256(self.path.read_bytes()).hexdigest(),
+            'windows': 3, 'statistics': stats,
+            'episodes': [{'task': 'training_task', 'episode_id': 0, 'rows': 10}]}
+        path = self.root/'preflight.json'
+        path.write_text(json.dumps(report))
+        return path
+
+    def test_cached_preflight_preserves_examples(self):
+        report, lengths = read_preflight(self.preflight_report(), self.path, expected_tasks=1)
+        cached = EpisodeDataset(self.path, report['statistics'], expected_tasks=1, episode_lengths=lengths)
+        fresh = EpisodeDataset(self.path, report['statistics'], expected_tasks=1)
+        self.assertEqual(len(cached), len(fresh))
+        for index in range(len(fresh)):
+            for key in ('action', 'state', 'video'):
+                np.testing.assert_array_equal(cached[index][key], fresh[index][key])
+
+    def test_cached_preflight_rejects_changed_manifest(self):
+        path = self.preflight_report()
+        self.document['episodes'][0]['instruction'] = 'changed instruction'
+        self.write()
+        with self.assertRaisesRegex(ValueError, 'manifest hash'):
+            read_preflight(path, self.path, expected_tasks=1)
+
+    def test_cached_preflight_rejects_wrong_window_recipe(self):
+        with self.assertRaisesRegex(ValueError, 'recipe'):
+            read_preflight(self.preflight_report(), self.path, frames=4, expected_tasks=1)
+
+    def test_cached_preflight_rejects_wrong_counts(self):
+        path = self.preflight_report()
+        document = json.loads(path.read_text())
+        document['windows'] = 4
+        path.write_text(json.dumps(document))
+        with self.assertRaisesRegex(ValueError, 'sample counts'):
+            read_preflight(path, self.path, expected_tasks=1)
+
+    def test_cached_dataset_still_checks_loaded_episode(self):
+        report, lengths = read_preflight(self.preflight_report(), self.path, expected_tasks=1)
+        with np.load(self.root/'ep.npz') as source:
+            data = {key: source[key] for key in source.files}
+        data['timestamp'] *= 2
+        np.savez(self.root/'ep.npz', **data)
+        dataset = EpisodeDataset(self.path, report['statistics'], expected_tasks=1, episode_lengths=lengths)
+        with self.assertRaisesRegex(ValueError, 'timestamps'):
+            dataset[0]
+
+    def test_manifest_parent_cache_preserves_symlink_resolution(self):
+        target = self.root/'actual'/'container'
+        target.mkdir(parents=True)
+        try:
+            (self.root/'alias').symlink_to(target, target_is_directory=True)
+            (self.root/'ep-link.npz').symlink_to(self.root/'ep.npz')
+        except OSError as error:
+            self.skipTest(f'Symlink creation unavailable: {error}')
+        self.document['episodes'][0]['path'] = 'alias/../ep.npz'
+        other = dict(self.document['episodes'][0], episode_id=1, path='ep-link.npz')
+        self.document['episodes'].append(other)
+        self.write()
+        result = read_manifest(self.path, expected_tasks=1)
+        self.assertEqual(result['episodes'][0]['path'], str(self.root/'actual'/'ep.npz'))
+        self.assertEqual(result['episodes'][1]['path'], str(self.root/'ep.npz'))
 
     def test_batched_statistics_match_scalar_reference_across_batch_boundary(self):
         rng = np.random.default_rng(63)

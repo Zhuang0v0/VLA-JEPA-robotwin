@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import shutil
 import sys
 import traceback
 
@@ -23,6 +24,7 @@ def main():
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--control-receipt', required=True)
     parser.add_argument('--gpu-receipt', required=True)
+    parser.add_argument('--preflight-source', help='Already completed, manifest-bound preflight report')
     args = parser.parse_args()
     run = Path(args.run).resolve()
     code = run/'code'
@@ -68,8 +70,17 @@ def main():
     try:
         execute(stage, [sys.executable, '-u', '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
         stage = 'preflight'
-        execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train',
-                       '--config', str(run/'preflight.yaml'), '--preflight-only'])
+        if args.preflight_source:
+            from robotwin_adapt.data import read_preflight
+            read_preflight(args.preflight_source, args.manifest)
+            (run/'preflight').mkdir()
+            shutil.copyfile(args.preflight_source, run/'preflight/preflight.json')
+            status['stages'][stage] = {'exit_code': 0, 'reused_from': args.preflight_source,
+                'report_sha256': digest(args.preflight_source)}
+            save_status('RUNNING', 'preflight_reused')
+        else:
+            execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train',
+                           '--config', str(run/'preflight.yaml'), '--preflight-only'])
         preflight = json.loads((run/'preflight/preflight.json').read_text())
         assert preflight['windows'] > 0 and len(preflight['statistics']['tasks']) == 43
         for name in ('state', 'action'):
@@ -77,13 +88,15 @@ def main():
             assert stats['count'] > 0 and all(math.isfinite(x) for x in stats['mean'])
             assert all(math.isfinite(x) and x > 0 for x in stats['std'])
         stage = 'smoke'
-        execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train', '--config', str(run/'smoke.yaml')])
+        execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train', '--config', str(run/'smoke.yaml'),
+                       '--preflight-report', str(run/'preflight/preflight.json')])
         metrics = [json.loads(line) for line in (run/'smoke/metrics.jsonl').read_text().splitlines()]
         assert [row['step'] for row in metrics] == [1, 2]
         assert all(math.isfinite(row[key]) for row in metrics for key in ('action_loss', 'wm_loss', 'gradient_norm'))
         assert (run/'smoke/step-2.pt').is_file()
         stage = 'full'
-        execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train', '--config', str(run/'full.yaml')])
+        execute(stage, [sys.executable, '-u', '-m', 'robotwin_adapt.train', '--config', str(run/'full.yaml'),
+                       '--preflight-report', str(run/'preflight/preflight.json')])
         assert (run/'full/step-30000.pt').is_file()
         save_status('COMPLETE', stage)
     except Exception:

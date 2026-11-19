@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 import torch
 from torch import nn
@@ -21,6 +22,19 @@ class ToyModel(nn.Module):
         self.action_model.model = nn.Linear(4, 4)
 
 class TransferTests(unittest.TestCase):
+    def test_unindexed_accelerate_cuda_device_selects_current_gpu(self):
+        from robotwin_adapt.runtime import select_cuda_device
+        with patch.object(torch.cuda, 'current_device', return_value=1) as current, \
+             patch.object(torch.cuda, 'set_device') as select:
+            self.assertEqual(select_cuda_device(torch.device('cuda')), torch.device('cuda:1'))
+            select.assert_called_once_with(1)
+            current.assert_called_once()
+        with patch.object(torch.cuda, 'current_device') as current, \
+             patch.object(torch.cuda, 'set_device') as select:
+            self.assertEqual(select_cuda_device('cuda:2'), torch.device('cuda:2'))
+            select.assert_called_once_with(2)
+            current.assert_not_called()
+
     def test_resize_nested_images_accepts_integer_and_tuple(self):
         from PIL import Image
         from starVLA.training.trainer_utils.trainer_tools import resize_images

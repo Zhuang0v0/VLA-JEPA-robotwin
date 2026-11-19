@@ -5,6 +5,16 @@ from omegaconf import OmegaConf
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def select_cuda_device(device):
+    """Normalize an unindexed single-GPU Accelerate device before set_device."""
+    import torch
+    device = torch.device(device)
+    if device.type != 'cuda':
+        raise ValueError('CUDA device required')
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    torch.cuda.set_device(index)
+    return torch.device('cuda', index)
+
 def make_model_config(settings):
     cfg = OmegaConf.load(ROOT / 'scripts/configs/vlajepa_libero_ft.yaml')
     cfg.framework.qwenvl.base_vlm = settings.qwen_path
