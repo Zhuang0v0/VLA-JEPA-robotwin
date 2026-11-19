@@ -25,11 +25,14 @@ def main():
     parser.add_argument('--continue-search', action='store_true', help='Extend a completed search using its existing measurements; never resume training')
     parser.add_argument('--disable-gradient-checkpointing', action='store_true')
     parser.add_argument('--fixed-batch-only', action='store_true', help='Compare divisors of effective batch 8; skip hardware boundary search')
+    parser.add_argument('--confirm-capacity-batch', type=int, help='Additionally test a passing capacity batch for 32 updates; does not restart training')
     args = parser.parse_args()
     root = Path(args.run).resolve()
     assert os.environ.get('SLURM_JOB_ID') == '1345825'
     assert os.environ.get('CUDA_VISIBLE_DEVICES'), 'Use the existing allocated GPU'
     assert args.max_batch >= 8
+    if args.confirm_capacity_batch is not None:
+        assert args.continue_search and args.confirm_capacity_batch > 8
     base = OmegaConf.load(args.baseline_config)
     if args.disable_gradient_checkpointing:
         base.gradient_checkpointing = False
@@ -39,6 +42,7 @@ def main():
         assert summary['state'] == 'COMPLETE', 'Only extend an idle completed search'
         assert summary['preflight_report_sha256'] == hashlib.sha256(Path(args.preflight_report).read_bytes()).hexdigest()
         assert summary['paired_sampler_seed'] == int(base.seed)
+        assert summary.get('gradient_checkpointing', True) == bool(base.gradient_checkpointing)
         summary.setdefault('search_extensions', []).append({'max_batch': args.max_batch,
             'controller_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'started': datetime.now(timezone.utc).isoformat()})
@@ -194,6 +198,15 @@ def main():
         confirmation = trial(best['batch_size'], best['gradient_accumulation_steps'],
             tag=f"confirm_b{best['batch_size']}_a{best['gradient_accumulation_steps']}", updates=32, warmup=4)
         assert confirmation['status'] == 'PASS'
+        if args.confirm_capacity_batch is not None:
+            batch = args.confirm_capacity_batch
+            assert any(row['status'] == 'PASS' and row['batch_size'] == batch
+                       and row['capacity_only'] for row in summary['cases']), 'Confirm a previously passing batch'
+            capacity_confirmation = trial(batch, 1, tag=f'confirm_capacity_b{batch}',
+                updates=32, warmup=4, capacity_only=True)
+            summary['capacity_confirmation'] = {'case': capacity_confirmation['case'],
+                'status': capacity_confirmation['status'], 'batch_size': batch,
+                'requested_updates': 32}
         summary.update(state='COMPLETE', phase='complete',
             recommended_fixed_batch_configuration={'batch_size': best['batch_size'],
                 'gradient_accumulation_steps': best['gradient_accumulation_steps'],
