@@ -1,0 +1,36 @@
+# 使用现有瀚海 GPU 分配执行训练
+
+用户于2026-11-19明确要求取消旧预检、短训、完整训练作业，改用已有作业1345825的资源。旧预检1340933已TIMEOUT，1340934、1340935已由所有者取消。1345825本身保留。
+
+该分配位于gnode16，包含一张A100-SXM4-80GB、8个CPU和64GB主机内存，原计划于2026-11-29 07:42结束。直接SSH认证被计算节点拒绝；通过当前用户的Slurm分配创建step可正常进入同一节点，并由Slurm设置CUDA_VISIBLE_DEVICES。
+
+执行方式为现有分配内的step，不是重新sbatch申请GPU：
+
+```bash
+srun --jobid=1345825 --overlap --exact --nodes=1 --ntasks=1 \
+  --cpus-per-task=8 --gres=gpu:a100:1 bash /absolute/run/launch.sh
+```
+
+`--overlap`允许step共享该分配中batch占卡脚本持有的资源。它只在现有分配内运行，不能扩大其CPU、内存或GPU配额。
+
+## 本次运行目录
+
+`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825`
+
+- `code/`是固定Git源码归档，`DEPLOYED_REVISION.json`记录commit及archive SHA256。
+- `execution_provenance.json`记录分配、节点、源码及验收清单/收据哈希。
+- `status.json`记录当前阶段及各子进程退出状态。
+- `checks.log`、`preflight.log`、`smoke.log`、`full.log`分别记录四阶段日志。
+- `preflight/`、`smoke/`、`full/`是互不覆盖的输出目录。
+
+`cluster/hanhai/allocation_pipeline.py`顺序执行完整回归、真实数据预检、两次真实数据优化器更新、30K更新训练。任一步失败均停止；不会继续长训。正式训练前核对真实控制收据与训练manifest保存的SHA一致。
+
+短训使用batch1、梯度累积8，共16个microbatch；短训的预训练参数LR只在第一步保持0，第二步开始更新，以覆盖两类参数组。完整训练仍采用既定500步接口warmup、batch1/累积8和30K更新，重新从预训练初始化。
+
+## 统计加速与进度
+
+原统计实现逐窗口调用SciPy旋转和更新矩。现在每批最多512个窗口，仍纳入相同完整窗口、相同anchor及相同重叠权重。随机非平凡旋转的回归覆盖跨批次边界、不同horizon及单窗口，结果与原实现一致。
+
+统计过程每100个episode记录进度。训练记录loss、裁剪前gradient norm、每次优化器更新耗时及累计训练时间；非有限梯度会停止运行。当前仍只保存模型快照，不提供精确优化器resume。
+
+本次完整训练的运行和结束时间以实际step日志及分配剩余时限为准。
