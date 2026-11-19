@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 from accelerate import Accelerator, DistributedDataParallelKwargs
 from accelerate.utils import set_seed
 from omegaconf import OmegaConf
-from .checkpoint import load_transfer, sha256_file
+from .checkpoint import load_transfer, sha256_file, save_model_snapshot
 from .data import EpisodeDataset, collate_examples, fit_statistics, read_preflight
 from .runtime import build_model, make_model_config, select_cuda_device
 
@@ -151,11 +151,17 @@ def main():
                     with log.open('a') as handle:
                         handle.write(json.dumps(metrics) + '\n')
                     print(json.dumps(metrics), flush=True)
-                if not args.benchmark_updates and (step % settings.save_every == 0 or step == settings.max_steps):
+                if not args.benchmark_updates and (step % settings.save_every == 0 or step == settings.max_steps
+                        or (step == 1 and settings.get('save_first_checkpoint', False))):
                     accelerator.wait_for_everyone()
                     state = accelerator.get_state_dict(model)
                     if accelerator.is_main_process:
-                        torch.save(state, output / f'step-{step}.pt')
+                        snapshot = save_model_snapshot(state, output, step,
+                            keep_recent=settings.get('keep_recent_checkpoints'),
+                            milestone_every=settings.get('checkpoint_milestone_every', 1000))
+                        with (output/'checkpoints.jsonl').open('a') as handle:
+                            handle.write(json.dumps(snapshot) + '\n')
+                        print(json.dumps({'phase': 'checkpoint_saved', **snapshot}), flush=True)
                 if step >= limit_updates:
                     break
         epoch += 1
