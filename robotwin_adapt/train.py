@@ -86,7 +86,7 @@ def main():
     model.vj_encoder.requires_grad_(False)
     if settings.gradient_checkpointing:
         model.qwen_vl_interface.model.gradient_checkpointing_enable()
-        model.qwen_vl_interface.model.config.use_cache = False
+    model.qwen_vl_interface.model.config.use_cache = False
     if accelerator.is_main_process:
         (output / 'model_config.json').write_text(json.dumps(OmegaConf.to_container(cfg, resolve=True), indent=2))
     loaded = set(report['loaded'])
@@ -164,6 +164,7 @@ def main():
         durations = [row['update_seconds'] for row in measured]
         effective_batch = settings.batch_size * settings.gradient_accumulation_steps * accelerator.num_processes
         result = {'status': 'PASS', 'benchmark_only': True, 'batch_size': settings.batch_size,
+            'gradient_checkpointing': bool(settings.gradient_checkpointing), 'kv_cache_enabled': False,
             'gradient_accumulation_steps': settings.gradient_accumulation_steps,
             'effective_batch_size': effective_batch, 'updates': len(benchmark_metrics),
             'warmup_updates': args.benchmark_warmup, 'measured_updates': len(measured),

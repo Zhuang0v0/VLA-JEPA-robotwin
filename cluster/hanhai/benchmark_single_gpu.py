@@ -23,12 +23,16 @@ def main():
     parser.add_argument('--preflight-report', required=True)
     parser.add_argument('--max-batch', type=int, default=64)
     parser.add_argument('--continue-search', action='store_true', help='Extend a completed search using its existing measurements; never resume training')
+    parser.add_argument('--disable-gradient-checkpointing', action='store_true')
+    parser.add_argument('--fixed-batch-only', action='store_true', help='Compare divisors of effective batch 8; skip hardware boundary search')
     args = parser.parse_args()
     root = Path(args.run).resolve()
     assert os.environ.get('SLURM_JOB_ID') == '1345825'
     assert os.environ.get('CUDA_VISIBLE_DEVICES'), 'Use the existing allocated GPU'
     assert args.max_batch >= 8
     base = OmegaConf.load(args.baseline_config)
+    if args.disable_gradient_checkpointing:
+        base.gradient_checkpointing = False
     assert base.batch_size * base.gradient_accumulation_steps == 8
     if args.continue_search:
         summary = json.loads((root/'benchmark_summary.json').read_text())
@@ -44,6 +48,8 @@ def main():
         summary = {'kind': 'single_gpu_real_data_capacity_and_throughput', 'state': 'RUNNING',
         'allocation': os.environ['SLURM_JOB_ID'], 'automatic_training_restart': False,
         'baseline_effective_batch': 8, 'paired_sampler_seed': int(base.seed),
+        'gradient_checkpointing': bool(base.gradient_checkpointing),
+        'capacity_search_performed': not args.fixed_batch_only,
         'source': json.loads((root/'code/DEPLOYED_REVISION.json').read_text()),
         'preflight_report_sha256': hashlib.sha256(Path(args.preflight_report).read_bytes()).hexdigest(),
         'cases': []}
@@ -163,7 +169,7 @@ def main():
             low = batch
         if not low:
             raise RuntimeError('Baseline batch 1 failed')
-        if high is None:
+        if high is None and not args.fixed_batch_only:
             batch = 16
             while batch <= args.max_batch:
                 row = trial(batch, 1, updates=3, warmup=1, capacity_only=True)
@@ -172,7 +178,7 @@ def main():
                     break
                 low = batch
                 batch *= 2
-        while high is not None and high-low > 1:
+        while not args.fixed_batch_only and high is not None and high-low > 1:
             batch = (low+high)//2
             row = trial(batch, 1, updates=3, warmup=1, capacity_only=True)
             if row['status'] == 'OOM':
