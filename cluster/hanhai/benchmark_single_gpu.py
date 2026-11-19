@@ -22,6 +22,7 @@ def main():
     parser.add_argument('--baseline-config', required=True)
     parser.add_argument('--preflight-report', required=True)
     parser.add_argument('--max-batch', type=int, default=64)
+    parser.add_argument('--continue-search', action='store_true', help='Extend a completed search using its existing measurements; never resume training')
     args = parser.parse_args()
     root = Path(args.run).resolve()
     assert os.environ.get('SLURM_JOB_ID') == '1345825'
@@ -29,8 +30,18 @@ def main():
     assert args.max_batch >= 8
     base = OmegaConf.load(args.baseline_config)
     assert base.batch_size * base.gradient_accumulation_steps == 8
-    (root/'cases').mkdir()
-    summary = {'kind': 'single_gpu_real_data_capacity_and_throughput', 'state': 'RUNNING',
+    if args.continue_search:
+        summary = json.loads((root/'benchmark_summary.json').read_text())
+        assert summary['state'] == 'COMPLETE', 'Only extend an idle completed search'
+        assert summary['preflight_report_sha256'] == hashlib.sha256(Path(args.preflight_report).read_bytes()).hexdigest()
+        assert summary['paired_sampler_seed'] == int(base.seed)
+        summary.setdefault('search_extensions', []).append({'max_batch': args.max_batch,
+            'controller_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            'started': datetime.now(timezone.utc).isoformat()})
+        summary['state'] = 'RUNNING'
+    else:
+        (root/'cases').mkdir()
+        summary = {'kind': 'single_gpu_real_data_capacity_and_throughput', 'state': 'RUNNING',
         'allocation': os.environ['SLURM_JOB_ID'], 'automatic_training_restart': False,
         'baseline_effective_batch': 8, 'paired_sampler_seed': int(base.seed),
         'source': json.loads((root/'code/DEPLOYED_REVISION.json').read_text()),
@@ -64,13 +75,23 @@ def main():
         base.action_horizon, base.expected_train_tasks, episode_lengths=lengths)
     loader = DataLoader(dataset, batch_size=1, shuffle=True, num_workers=0,
         generator=torch.Generator().manual_seed(base.seed), collate_fn=collate_examples)
-    for index, _ in enumerate(loader):
-        if index >= 95:
-            break
+    if not args.continue_search:
+        for index, _ in enumerate(loader):
+            if index >= 95:
+                break
     del loader, dataset
 
     def trial(batch, accumulation, tag=None, updates=7, warmup=2, capacity_only=False):
         tag = tag or f'b{batch}_a{accumulation}'
+        if args.continue_search:
+            previous = [row for row in summary['cases'] if row['case'] == tag]
+            if previous:
+                row = previous[0]
+                assert row['batch_size'] == batch and row['gradient_accumulation_steps'] == accumulation
+                assert row['status'] in ('PASS', 'OOM')
+                if row['status'] == 'PASS':
+                    assert row['updates'] == updates and row['warmup_updates'] == warmup
+                return row
         case = root/'cases'/tag
         settings = OmegaConf.create(OmegaConf.to_container(base, resolve=True))
         settings.output = str(case)
