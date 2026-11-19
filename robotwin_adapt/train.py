@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import statistics
 import time
 from pathlib import Path
 import torch
@@ -18,9 +19,15 @@ def main():
     parser.add_argument('--config', required=True)
     parser.add_argument('--preflight-only', action='store_true', help='Validate split/data/stats; no model or GPU required')
     parser.add_argument('--preflight-report', help='Reuse validated statistics and episode lengths for this exact manifest')
+    parser.add_argument('--benchmark-updates', type=int, default=0, help='Stop after this many real updates and report memory/timing without saving model snapshots')
+    parser.add_argument('--benchmark-warmup', type=int, default=2, help='Exclude initial updates from benchmark timing')
     args = parser.parse_args()
     settings = OmegaConf.load(args.config)
     output = Path(settings.output)
+    if args.benchmark_updates < 0 or args.benchmark_warmup < 0:
+        parser.error('Benchmark update counts must be nonnegative')
+    if args.benchmark_updates and (args.preflight_only or args.benchmark_updates <= args.benchmark_warmup or args.benchmark_updates > settings.max_steps):
+        parser.error('Benchmark needs warmup < updates <= max_steps and cannot be preflight-only')
     def statistics_progress(values):
         print(json.dumps({'phase': 'fit_statistics', **values}), flush=True)
     print(json.dumps({'phase': 'starting', 'output': str(output),
@@ -67,7 +74,8 @@ def main():
     dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon,
                              settings.expected_train_tasks, episode_lengths=lengths)
     loader = DataLoader(dataset, batch_size=settings.batch_size, shuffle=True, num_workers=settings.num_workers,
-                        collate_fn=collate_examples, drop_last=True)
+                        collate_fn=collate_examples, drop_last=True,
+                        generator=torch.Generator().manual_seed(settings.seed) if args.benchmark_updates else None)
     if not len(loader):
         raise ValueError('Dataset smaller than one complete batch')
     cfg = make_model_config(settings)
@@ -95,10 +103,16 @@ def main():
     step = epoch = 0
     log = output / 'metrics.jsonl'
     model.train()
+    benchmark_metrics = []
+    limit_updates = args.benchmark_updates or settings.max_steps
+    if args.benchmark_updates:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
     training_started = last_update = time.monotonic()
     print(json.dumps({'phase': 'training', 'max_steps': settings.max_steps,
-                      'gradient_accumulation_steps': settings.gradient_accumulation_steps}), flush=True)
-    while step < settings.max_steps:
+                      'gradient_accumulation_steps': settings.gradient_accumulation_steps,
+                      'benchmark_updates': args.benchmark_updates}), flush=True)
+    while step < limit_updates:
         if hasattr(loader, 'set_epoch'):
             loader.set_epoch(epoch)
         for examples in loader:
@@ -122,23 +136,47 @@ def main():
                 optimizer.zero_grad()
             if accelerator.sync_gradients and not accelerator.optimizer_step_was_skipped:
                 step += 1
+                if args.benchmark_updates:
+                    torch.cuda.synchronize()
                 now = time.monotonic()
                 metrics = {'step': step, 'gradient_norm': float(gradient_norm),
                     'update_seconds': now-last_update, 'elapsed_seconds': now-training_started,
                     **{key: accelerator.reduce(value.detach(), reduction='mean').item() for key, value in losses.items()}}
                 last_update = now
+                if args.benchmark_updates:
+                    metrics.update(peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
+                                   peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3)
+                    benchmark_metrics.append(metrics)
                 if accelerator.is_main_process:
                     with log.open('a') as handle:
                         handle.write(json.dumps(metrics) + '\n')
                     print(json.dumps(metrics), flush=True)
-                if step % settings.save_every == 0 or step == settings.max_steps:
+                if not args.benchmark_updates and (step % settings.save_every == 0 or step == settings.max_steps):
                     accelerator.wait_for_everyone()
                     state = accelerator.get_state_dict(model)
                     if accelerator.is_main_process:
                         torch.save(state, output / f'step-{step}.pt')
-                if step >= settings.max_steps:
+                if step >= limit_updates:
                     break
         epoch += 1
+    if args.benchmark_updates and accelerator.is_main_process:
+        measured = benchmark_metrics[args.benchmark_warmup:]
+        durations = [row['update_seconds'] for row in measured]
+        effective_batch = settings.batch_size * settings.gradient_accumulation_steps * accelerator.num_processes
+        result = {'status': 'PASS', 'benchmark_only': True, 'batch_size': settings.batch_size,
+            'gradient_accumulation_steps': settings.gradient_accumulation_steps,
+            'effective_batch_size': effective_batch, 'updates': len(benchmark_metrics),
+            'warmup_updates': args.benchmark_warmup, 'measured_updates': len(measured),
+            'mean_update_seconds': statistics.mean(durations),
+            'median_update_seconds': statistics.median(durations),
+            'min_update_seconds': min(durations), 'max_update_seconds': max(durations),
+            'samples_per_second': effective_batch/statistics.mean(durations),
+            'peak_allocated_gib': torch.cuda.max_memory_allocated()/1024**3,
+            'peak_reserved_gib': torch.cuda.max_memory_reserved()/1024**3,
+            'device_total_gib': torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory/1024**3,
+            'metrics': benchmark_metrics}
+        (output/'benchmark.json').write_text(json.dumps(result, indent=2))
+        print(json.dumps({'phase': 'benchmark_complete', **result}), flush=True)
 
 if __name__ == '__main__':
     main()
