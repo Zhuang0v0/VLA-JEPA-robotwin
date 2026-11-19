@@ -13,9 +13,9 @@ srun --jobid=1345825 --overlap --exact --nodes=1 --ntasks=1 \
 
 `--overlap`允许step共享该分配中batch占卡脚本持有的资源。它只在现有分配内运行，不能扩大其CPU、内存或GPU配额。
 
-## 本次运行目录
+## 当前运行目录
 
-`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825`
+`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2`
 
 - `code/`是固定Git源码归档，`DEPLOYED_REVISION.json`记录commit及archive SHA256。
 - `execution_provenance.json`记录分配、节点、源码及验收清单/收据哈希。
@@ -34,3 +34,14 @@ srun --jobid=1345825 --overlap --exact --nodes=1 --ntasks=1 \
 统计过程每100个episode记录进度。训练记录loss、裁剪前gradient norm、每次优化器更新耗时及累计训练时间；非有限梯度会停止运行。当前仍只保存模型快照，不提供精确优化器resume。
 
 本次完整训练的运行和结束时间以实际step日志及分配剩余时限为准。
+
+## 2026-11-19 12:24实测
+
+- 旧1340934、1340935已确认CANCELLED，1340933此前已TIMEOUT。
+- 首次现有分配执行完成真实数据预检，442679个完整窗口、3098753个动作目标；单卡训练入口随后因Accelerate给出无编号的cuda设备而失败。现在显式选择当前可见CUDA设备，保留旧目录和失败日志。
+- 当前源码d221028通过48项回归，36.229秒，包含单卡设备、清单缓存拒绝路径与Linux符号链接语义。
+- 已验证的预检报告作为派生缓存复用，记录原报告SHA及原源码commit；读取2143条轨迹的state.npy形状补充长度表，窗口总数与真实预检完全一致。缓存只用于同一manifest SHA、同一窗口配置、同一43任务和同一数据契约。实际取样仍验证数组、长度和时间戳。
+- 两次真实数据更新成功，gradient norm、action loss、WM loss均有限，保存了6835456254字节的step-2.pt模型快照。
+- 正式30K更新训练已在1345825.10启动。12:24:58已完成10步，最近5步平均9.01秒/更新。该记录是启动证据，不是收敛或策略成功率结果。
+
+实测收据见[TRAINING_START_20261119.json](TRAINING_START_20261119.json)，测试日志见[CPU_TEST_RESULTS_20261119.txt](CPU_TEST_RESULTS_20261119.txt)。
