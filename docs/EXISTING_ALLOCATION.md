@@ -51,3 +51,9 @@ srun --jobid=1345825 --overlap --exact --nodes=1 --ntasks=1 \
 同日用户要求停止训练，测试单卡高显存配置。仅终止训练step 1345825.10，保留1345825分配；正式训练停在632步。保存间隔为1000步，未产生完整训练快照；两步短训的step-2.pt及原日志保留。原status.json已备份并更新为STOPPED_BY_USER，不提供从632步精确续训。
 
 后续短测试逐配置启用独立子进程，测真实数据前向、反向和AdamW更新；使用现有分配，不新申请GPU，不自动恢复完整训练。完整记录见[单卡实测](SINGLE_GPU_BENCHMARK.md)。
+
+## batch80 训练重新启动
+
+用户随后明确要求直接训练、不加完整resume、每1000步保存模型。本轮使用源码fd1f051和现有1345825分配，从预训练partial初始化，batch80、累积1、BF16、gradient checkpointing；保持原学习率和warmup，30000更新上限。save_first_checkpoint=false，save_every=1000，保留所有千步快照。模型权重先写临时文件后原子发布，仍没有优化器、RNG和数据位置续训能力。
+
+新目录为`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_batch80_1000ckpt_1345825`。旧运行和测试记录不覆盖，追加的两张GPU申请不变动。完整配置和启动证据见[本轮训练配方](TRAINING_RECIPE_BATCH80_20261119.md)。
