@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import time
 from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
@@ -19,13 +20,18 @@ def main():
     args = parser.parse_args()
     settings = OmegaConf.load(args.config)
     output = Path(settings.output)
+    def statistics_progress(values):
+        print(json.dumps({'phase': 'fit_statistics', **values}), flush=True)
+    print(json.dumps({'phase': 'starting', 'output': str(output),
+                      'preflight_only': args.preflight_only}), flush=True)
     if args.preflight_only:
         # Isolated output to avoid overwriting an existing run accidentally.
         output.mkdir(parents=True, exist_ok=False)
-        stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+        stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon,
+                               settings.expected_train_tasks, progress=statistics_progress)
         dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
         (output / 'preflight.json').write_text(json.dumps({'windows': len(dataset), 'statistics': stats}, indent=2))
-        print(json.dumps({'windows': len(dataset), 'output': str(output)}))
+        print(json.dumps({'phase': 'preflight_complete', 'windows': len(dataset), 'output': str(output)}), flush=True)
         return
     accelerator = Accelerator(gradient_accumulation_steps=settings.gradient_accumulation_steps,
         mixed_precision='bf16', kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True)])
@@ -35,7 +41,8 @@ def main():
     set_seed(settings.seed)
     if accelerator.is_main_process:
         output.mkdir(parents=True, exist_ok=False)
-        stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+        stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon,
+                               settings.expected_train_tasks, progress=statistics_progress)
         (output / 'statistics.json').write_text(json.dumps(stats, indent=2))
         OmegaConf.save(settings, output / 'settings.yaml')
         (output / 'provenance.json').write_text(json.dumps({'manifest_sha256': sha256_file(settings.manifest),
@@ -49,6 +56,7 @@ def main():
     if not len(loader):
         raise ValueError('Dataset smaller than one complete batch')
     cfg = make_model_config(settings)
+    print(json.dumps({'phase': 'loading_model', 'windows': len(dataset)}), flush=True)
     model = build_model(cfg)
     report = load_transfer(model, settings.pretrained_checkpoint,
         output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
@@ -72,6 +80,9 @@ def main():
     step = epoch = 0
     log = output / 'metrics.jsonl'
     model.train()
+    training_started = last_update = time.monotonic()
+    print(json.dumps({'phase': 'training', 'max_steps': settings.max_steps,
+                      'gradient_accumulation_steps': settings.gradient_accumulation_steps}), flush=True)
     while step < settings.max_steps:
         if hasattr(loader, 'set_epoch'):
             loader.set_epoch(epoch)
@@ -89,12 +100,18 @@ def main():
                     raise FloatingPointError('Non-finite training loss')
                 accelerator.backward(loss)
                 if accelerator.sync_gradients:
-                    accelerator.clip_grad_norm_(model.parameters(), settings.max_grad_norm)
+                    gradient_norm = accelerator.clip_grad_norm_(model.parameters(), settings.max_grad_norm)
+                    if not torch.isfinite(gradient_norm):
+                        raise FloatingPointError('Non-finite training gradient norm')
                 optimizer.step()
                 optimizer.zero_grad()
             if accelerator.sync_gradients and not accelerator.optimizer_step_was_skipped:
                 step += 1
-                metrics = {'step': step, **{key: accelerator.reduce(value.detach(), reduction='mean').item() for key, value in losses.items()}}
+                now = time.monotonic()
+                metrics = {'step': step, 'gradient_norm': float(gradient_norm),
+                    'update_seconds': now-last_update, 'elapsed_seconds': now-training_started,
+                    **{key: accelerator.reduce(value.detach(), reduction='mean').item() for key, value in losses.items()}}
+                last_update = now
                 if accelerator.is_main_process:
                     with log.open('a') as handle:
                         handle.write(json.dumps(metrics) + '\n')

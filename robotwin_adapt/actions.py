@@ -35,6 +35,22 @@ def encode_relative(absolute_targets, anchor):
         output[..., start+3:start+7] = quat * np.where(quat[..., -1:] < 0, -1, 1)
     return output.astype(np.float32)
 
+def encode_relative_windows(absolute_targets, anchors):
+    """Encode [windows,horizon,16] using one current anchor per window."""
+    target = validate_eef(absolute_targets)
+    anchors = validate_eef(anchors)
+    if target.ndim != 3 or anchors.shape != (target.shape[0], 16) or target.shape[1] < 1:
+        raise ValueError('Expected targets [W,H,16] and anchors [W,16]')
+    output = target.copy()
+    for start in (0, 8):
+        output[..., start:start+3] -= anchors[:, None, start:start+3]
+        shape = target[..., start+3:start+7].shape
+        anchor_quat = np.broadcast_to(anchors[:, None, start+3:start+7], shape).reshape(-1, 4).copy()
+        rotation = Rotation.from_quat(anchor_quat).inv() * Rotation.from_quat(target[..., start+3:start+7].reshape(-1, 4))
+        quat = rotation.as_quat().reshape(shape)
+        output[..., start+3:start+7] = quat * np.where(quat[..., -1:] < 0, -1, 1)
+    return output.astype(np.float32)
+
 def decode_relative(relative_targets, anchor):
     target = validate_eef(relative_targets)
     anchor = validate_eef(anchor)

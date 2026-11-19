@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from .actions import encode_relative, normalize, validate_eef
+from .actions import encode_relative, encode_relative_windows, normalize, validate_eef
 
 CAMERAS = ('cam_high', 'cam_left_wrist', 'cam_right_wrist')
 HELD_OUT = frozenset(('place_object_scale', 'stamp_seal', 'open_microwave',
@@ -123,15 +123,23 @@ class RunningMoments:
         std = np.sqrt(self.m2 / self.count)
         return {'mean': self.mean.tolist(), 'std': np.where(std < 1e-6, 1, std).tolist(), 'count': self.count}
 
-def fit_statistics(manifest, frames=8, horizon=7, expected_tasks=43):
+def fit_statistics(manifest, frames=8, horizon=7, expected_tasks=43, progress=None):
     document = read_manifest(manifest, expected_tasks)
     state_moments, action_moments = RunningMoments(), RunningMoments()
-    for episode in document['episodes']:
+    for episode_number, episode in enumerate(document['episodes'], 1):
         data = load_episode(episode['path'])
-        for start in valid_starts(len(data['state']), frames, horizon):
-            anchor = data['state'][start]
-            state_moments.add(anchor[None])
-            action_moments.add(encode_relative(data['action'][start:start+horizon], anchor))
+        starts = np.arange(len(valid_starts(len(data['state']), frames, horizon)))
+        # Preserve every overlapping window and its weighting, but batch the
+        # SciPy rotations instead of making four Rotation calls per window.
+        for begin in range(0, len(starts), 512):
+            indices = starts[begin:begin+512]
+            anchors = data['state'][indices]
+            targets = data['action'][indices[:, None] + np.arange(horizon)]
+            state_moments.add(anchors)
+            action_moments.add(encode_relative_windows(targets, anchors))
+        if progress is not None and (episode_number % 100 == 0 or episode_number == len(document['episodes'])):
+            progress({'episodes': episode_number, 'total_episodes': len(document['episodes']),
+                      'state_samples': state_moments.count, 'action_samples': action_moments.count})
     return {'method': 'mean_std', 'state': state_moments.result(), 'action': action_moments.result(),
             'tasks': sorted({entry['task'] for entry in document['episodes']}),
             'contract': document['contract'], 'video_frames': frames, 'action_horizon': horizon}

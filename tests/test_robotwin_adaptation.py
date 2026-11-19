@@ -122,6 +122,30 @@ class DataTests(unittest.TestCase):
         self.assertAlmostEqual(stats['action']['mean'][0], 3.25)
         self.assertAlmostEqual(stats['state']['mean'][0], 1.0)
 
+    def test_batched_statistics_match_scalar_reference_across_batch_boundary(self):
+        rng = np.random.default_rng(63)
+        state, action = pose(1031), pose(1031)
+        for start in (0, 8):
+            state[:, start:start+3] = rng.normal(size=(len(state), 3))
+            action[:, start:start+3] = rng.normal(size=(len(action), 3))
+            state[:, start+3:start+7] = Rotation.random(len(state), random_state=rng).as_quat()
+            action[:, start+3:start+7] = Rotation.random(len(action), random_state=rng).as_quat()
+        images = {camera: np.zeros((len(state), 2, 2, 3), np.uint8) for camera in CAMERAS}
+        np.savez(self.root/'ep.npz', state=state, action=action,
+                 timestamp=np.arange(len(state))/20, **images)
+        for frames, horizon in ((8, 7), (4, 9), (1031, 1)):
+            with self.subTest(frames=frames, horizon=horizon):
+                starts = list(valid_starts(len(state), frames, horizon))
+                reference = {'state': state[starts].astype(np.float64),
+                    'action': np.concatenate([encode_relative(action[i:i+horizon], state[i]) for i in starts]).astype(np.float64)}
+                result = fit_statistics(self.path, frames, horizon, expected_tasks=1)
+                for key, values in reference.items():
+                    expected_std = values.std(axis=0)
+                    expected_std = np.where(expected_std < 1e-6, 1, expected_std)
+                    self.assertEqual(result[key]['count'], len(values))
+                    np.testing.assert_allclose(result[key]['mean'], values.mean(axis=0), atol=1e-10)
+                    np.testing.assert_allclose(result[key]['std'], expected_std, atol=1e-10)
+
 class ScoreTests(unittest.TestCase):
     def fixtures(self):
         bank = {str(seed): {task: [100*seed, 100*seed+1] for task in HELD_OUT} for seed in range(3)}
