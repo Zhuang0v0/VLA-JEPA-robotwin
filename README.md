@@ -2,7 +2,7 @@
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
-**2026-11-19状态：43任务2143条数据及两项专家控制回放已验收；48项回归、真实数据预检和两次优化器更新通过。正式30K更新训练已在一张A100 80GB上启动，尚无训练完成或RoboTwin策略评测结果。** 具体证据见 [VALIDATION](docs/VALIDATION.md)、[当前执行说明](docs/EXISTING_ALLOCATION.md) 和 [启动收据](docs/TRAINING_START_20261119.json)。
+**2026-11-19状态：43任务2143条数据及两项专家控制回放已验收；48项回归、真实数据预检和两次优化器更新通过。正式训练按用户要求在632步停止，长训尚无快照，不自动恢复。单张A100 80GB的显存/吞吐实测与确认限制见[单卡实测](docs/SINGLE_GPU_BENCHMARK.md)；尚无训练完成或RoboTwin策略评测结果。** 其他证据见 [VALIDATION](docs/VALIDATION.md)、[当前执行说明](docs/EXISTING_ALLOCATION.md) 和 [启动收据](docs/TRAINING_START_20261119.json)。
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
