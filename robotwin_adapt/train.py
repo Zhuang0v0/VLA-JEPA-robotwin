@@ -13,6 +13,9 @@ from omegaconf import OmegaConf
 from .checkpoint import load_transfer, sha256_file, save_model_snapshot
 from .data import EpisodeDataset, collate_examples, fit_statistics, read_preflight
 from .runtime import build_model, make_model_config, select_cuda_device
+from .warmstart import strict_model_warmstart
+import os
+import socket
 
 def main():
     parser = argparse.ArgumentParser()
@@ -81,15 +84,25 @@ def main():
     cfg = make_model_config(settings)
     print(json.dumps({'phase': 'loading_model', 'windows': len(dataset)}), flush=True)
     model = build_model(cfg)
-    report = load_transfer(model, settings.pretrained_checkpoint,
-        output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
+    if settings.get('warmstart_model'):
+        report = strict_model_warmstart(model, settings.warmstart_model,
+            settings.warmstart_original_report,
+            output / f'initialization-rank{accelerator.process_index}.json',
+            settings.warmstart_sha256)
+    else:
+        report = load_transfer(model, settings.pretrained_checkpoint,
+            output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
     model.vj_encoder.requires_grad_(False)
     if settings.gradient_checkpointing:
-        model.qwen_vl_interface.model.gradient_checkpointing_enable()
+        if accelerator.num_processes > 1:
+            model.qwen_vl_interface.model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={'use_reentrant': False})
+        else:
+            model.qwen_vl_interface.model.gradient_checkpointing_enable()
     model.qwen_vl_interface.model.config.use_cache = False
     if accelerator.is_main_process:
         (output / 'model_config.json').write_text(json.dumps(OmegaConf.to_container(cfg, resolve=True), indent=2))
-    loaded = set(report['loaded'])
+    loaded = set(report.get('lr_group_loaded', report['loaded']))
     groups = []
     for is_loaded in (True, False):
         params = [param for key, param in model.named_parameters() if param.requires_grad and (key in loaded) == is_loaded]
@@ -98,6 +111,19 @@ def main():
                 'base_lr': settings.learning_rate_loaded if is_loaded else settings.learning_rate_new})
     optimizer = torch.optim.AdamW(groups, lr=settings.learning_rate_new,
         betas=(0.9, 0.95), weight_decay=settings.weight_decay)
+    assert not optimizer.state, 'Warmstart optimizer must start empty'
+    runtime = dict(rank=accelerator.process_index, local_rank=accelerator.local_process_index,
+        world_size=accelerator.num_processes, pid=os.getpid(), host=socket.gethostname(),
+        cuda_device=str(accelerator.device),
+        device_uuid=str(torch.cuda.get_device_properties(torch.cuda.current_device()).uuid),
+        batch_size_per_rank=settings.batch_size, gradient_accumulation_steps=settings.gradient_accumulation_steps,
+        effective_batch=settings.batch_size*settings.gradient_accumulation_steps*accelerator.num_processes,
+        optimizer_initial_state_entries=len(optimizer.state), optimizer_reinitialized=True,
+        scheduler_reinitialized=True, initial_new_step=0, source_checkpoint_step=report.get('source_checkpoint_step'),
+        lr_groups=[dict(loaded=g['loaded'], base_lr=g['base_lr'], parameter_tensors=len(g['params'])) for g in groups])
+    (output/f'runtime-rank{accelerator.process_index}.json').write_text(json.dumps(runtime, indent=2))
+    if settings.get('warmstart_model'):
+        assert accelerator.num_processes == 2 and runtime['effective_batch'] == 80
     model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
     optimizer.zero_grad()
     step = epoch = 0
@@ -147,6 +173,10 @@ def main():
                     metrics.update(peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
                                    peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3)
                     benchmark_metrics.append(metrics)
+                metrics.update(rank=accelerator.process_index, world_size=accelerator.num_processes,
+                    source_checkpoint_step=report.get('source_checkpoint_step'), new_run_step=step)
+                with (output/f'metrics-rank{accelerator.process_index}.jsonl').open('a') as rank_log:
+                    rank_log.write(json.dumps(metrics)+'\n')
                 if accelerator.is_main_process:
                     with log.open('a') as handle:
                         handle.write(json.dumps(metrics) + '\n')
