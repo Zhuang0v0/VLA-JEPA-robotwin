@@ -167,6 +167,31 @@ class MultisourceAuditTests(unittest.TestCase):
             self.assertEqual(source['inventory_summary']['metadata_episode_records_missing_tasks'], 1)
             self.assertEqual(source['inventory_summary']['action_transform_missing_tasks'], 1)
 
+    def test_inventory_separates_raw_action_shape_under_identical_transform(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root, name='first')
+            second = self.fixture(root, name='second')
+            info_path = second / 'meta/info.json'
+            info = json.loads(info_path.read_text())
+            info['features']['raw.a']['shape'] = [7]
+            info['robot_type'] = 'explicit_robot_metadata'
+            info_path.write_text(json.dumps(info))
+            source = audit_sources(root, sources=('agibot',), max_tasks_per_source=1, video_mode='none')['sources']['agibot']
+            first_row, second_row = source['inventory']
+            self.assertEqual(first_row['action_transform_sha256'], second_row['action_transform_sha256'])
+            self.assertEqual(first_row['selected_camera_keys'], second_row['selected_camera_keys'])
+            self.assertEqual(first_row['fps'], second_row['fps'])
+            self.assertEqual(len(source['schema_groups']), 2)
+            self.assertEqual(second_row['state_action_feature_signature']['raw.a']['shape'], [7])
+            self.assertEqual(second_row['explicit_embodiment'], {'info': {'robot_type': 'explicit_robot_metadata'}})
+            # Shape differences alone must separate schemas, even when no
+            # embodiment identifier has been supplied by either task.
+            del info['robot_type']
+            info_path.write_text(json.dumps(info))
+            source = audit_sources(root, sources=('agibot',), max_tasks_per_source=1, video_mode='none')['sources']['agibot']
+            self.assertEqual(len(source['schema_groups']), 2)
+
     def test_missing_video_and_action_metadata_remain_unresolved(self):
         with tempfile.TemporaryDirectory() as temporary:
             task = self.fixture(Path(temporary))

@@ -207,6 +207,22 @@ def task_inventory(task_root):
     transform_path = next((path for path in candidates if path.is_file()), None)
     transform = (yaml.safe_load(transform_path.read_text(encoding='utf-8')) or {}) if transform_path else {}
     images = parse_specs(transform, 'images')
+    state_action_columns = sorted({key for kind in ('states', 'actions')
+                                   for spec in parse_specs(transform, kind).values()
+                                   for key in origin_columns(spec)})
+    state_action_features = {}
+    for column in state_action_columns:
+        feature = info.get('features', {}).get(column)
+        state_action_features[column] = dict(
+            metadata_present=isinstance(feature, dict),
+            **{key: feature.get(key) if isinstance(feature, dict) else None
+               for key in ('dtype', 'shape', 'names', 'unit', 'coordinate_frame')})
+    # These are explicit metadata declarations, never inferred from source or
+    # directory names. Unknown embodiment information stays an empty mapping.
+    embodiment_fields = ('robot_type', 'robot_name', 'embodiment', 'embodiment_id')
+    embodiment = {location: {key: metadata[key] for key in embodiment_fields if key in metadata}
+                  for location, metadata in (('info', info), ('action_transform', transform))}
+    embodiment = {location: values for location, values in embodiment.items() if values}
     declared_cameras = sorted(key for key, spec in info.get('features', {}).items()
                               if spec.get('dtype') in ('video', 'image'))
     selected_cameras = sorted({key for spec in images.values() for key in origin_columns(spec)}) or declared_cameras
@@ -229,6 +245,8 @@ def task_inventory(task_root):
         metadata_episodes_path=str(episodes_path) if episodes_path.is_file() else None,
         metadata_episode_records=episode_count, data_parquet_files=len(parquets),
         video_files=len(videos), selected_camera_keys=selected_cameras,
+        state_action_feature_signature=state_action_features,
+        explicit_embodiment=embodiment,
         declared_camera_keys=declared_cameras, actual_camera_keys=actual_cameras,
         actual_video_camera_directories=sorted({path.parent.name for path in videos}),
         selected_camera_keys_without_files=sorted(set(selected_cameras) - set(actual_cameras)),
@@ -244,7 +262,9 @@ def inventory_groups(inventory):
         if task.get('error'):
             continue
         signature = dict(action_transform_sha256=task['action_transform_sha256'],
-                         camera_keys=task['selected_camera_keys'], fps=task['fps'])
+                         camera_keys=task['selected_camera_keys'], fps=task['fps'],
+                         state_action_feature_signature=task['state_action_feature_signature'],
+                         explicit_embodiment=task['explicit_embodiment'])
         key = json.dumps(signature, sort_keys=True)
         if key not in groups:
             groups[key] = dict(signature,
