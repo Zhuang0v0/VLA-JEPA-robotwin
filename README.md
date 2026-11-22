@@ -6,6 +6,8 @@
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
+已准备后继实验，当前四卡训练成功结束后，复用四卡从 VLA-JEPA Pretrain 起点训练 30000 步，每 1000 步保存一次。学习率和更新计数从 0 开始。[后继基线配方与验收](docs/PRETRAIN_BASELINE_30000_20261122.md)
+
 ## 审核与初始化
 
 检查点已有Qwen-VL、V-JEPA2、世界模型预测器及动作模块；**加载张量是初始化，不保证原功能仍然适配**。[代码审核](docs/CODE_REVIEW.md)、[实施方案](docs/ADAPTATION_PLAN.md)。

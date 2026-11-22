@@ -127,11 +127,11 @@ def main():
         schedule_step_offset=schedule_offset, schedule_total_steps=schedule_total_steps,
         lr_groups=[dict(loaded=g['loaded'], base_lr=g['base_lr'], parameter_tensors=len(g['params'])) for g in groups])
     (output/f'runtime-rank{accelerator.process_index}.json').write_text(json.dumps(runtime, indent=2))
-    if settings.get('warmstart_model'):
+    if settings.get('warmstart_model') or 'expected_world_size' in settings:
         if accelerator.num_processes != settings.get('expected_world_size', 2):
-            raise ValueError('Warmstart world size differs from the configured allocation')
+            raise ValueError('Training world size differs from the configured allocation')
         if runtime['effective_batch'] != settings.get('expected_effective_batch', 80):
-            raise ValueError('Warmstart effective batch differs from the configured recipe')
+            raise ValueError('Training effective batch differs from the configured recipe')
     model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
     optimizer.zero_grad()
     step = epoch = 0
