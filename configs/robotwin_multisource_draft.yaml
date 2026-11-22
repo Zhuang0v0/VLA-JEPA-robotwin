@@ -1,0 +1,82 @@
+# Design-only schema; robotwin_adapt.train does not consume this file.
+# No output/manifest fields or training command are supplied.
+schema: robotwin_multisource_plan_v1
+enabled: false
+entrypoint: null
+human_video: false
+human_latents: false
+robot_latents_as_model_input: false
+initialization:
+  policy: original_vlajepa_pretrain_for_matched_controls
+  checkpoint: null
+  inherit_running_training: false
+scope:
+  data_release: Robbyant-Research/HumanGen
+  pinned_revision: 971d12e942bf101c0d47716f928b1c044d02ac71
+  complete_paper_mixture: false
+  required_report: multisource_audit.json
+  require_full_conversion_preflight: true
+  unresolved_semantics: quarantine
+representation:
+  first_va_scope: verified_eef_only
+  action_layout: dual_eef_xyzw_16_with_mask
+  joint_policy: quarantine_until_schema_specific_head_or_verified_fk
+  state_missing_policy: explicit_mask
+  view_slots: 3
+  missing_view_policy: encode_valid_views_then_scatter_with_mask
+  unknown_camera_identity: external_unknown_view
+  video_frames: 8
+  action_horizon: 7
+  time_grid_hz: null
+  time_policy: audit_then_freeze_common_grid
+  existing_robotwin_grid_hz: 50
+  require_same_grid_robotwin_only_control_if_changed: true
+sampling:
+  policy: source_task_episode_window
+  distributed_owner: null
+  homogeneous_global_microbatch: true
+  source_choice_shared_across_ranks: true
+  seed: 42
+  weights_are_illustrative: true
+normalization:
+  method: mean_std
+  grouping: [source_id, embodiment_id, action_schema_id]
+  train_only: true
+  valid_channels_only: true
+loss:
+  action_weight: 1.0
+  wm_weight: 0.1
+  reduction: globally_valid_element_count
+  video_only_auxiliary_enabled: false
+sources:
+  robotwin:
+    enabled: false
+    candidate_weight: 1.0
+    manifest: null
+    expected_train_tasks: 43
+    excluded_task_names: [place_object_scale, stamp_seal, open_microwave, move_stapler_pad, place_bread_basket, place_empty_cup, stack_blocks_three]
+  agibot:
+    enabled: false
+    candidate_weight: 0.2
+    directory: agibot_data
+    audited_manifest: null
+  interna1:
+    enabled: false
+    candidate_weight: 0.2
+    directory: interna1_data
+    audited_manifest: null
+  oxe:
+    enabled: false
+    candidate_weight: 0.2
+    directory: oxe_data
+    audited_manifest: null
+  robocoin:
+    enabled: false
+    candidate_weight: 0.2
+    directory: robocoin_data
+    audited_manifest: null
+  robomind:
+    enabled: false
+    candidate_weight: 0.2
+    directory: robomind_data
+    audited_manifest: null
