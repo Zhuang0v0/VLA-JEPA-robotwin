@@ -26,6 +26,10 @@ def main():
     parser.add_argument('--benchmark-warmup', type=int, default=2, help='Exclude initial updates from benchmark timing')
     args = parser.parse_args()
     settings = OmegaConf.load(args.config)
+    schedule_offset = settings.get('schedule_step_offset', 0)
+    schedule_total_steps = settings.get('schedule_total_steps', settings.max_steps)
+    if schedule_offset < 0 or schedule_total_steps < 1 or schedule_offset + settings.max_steps > schedule_total_steps:
+        parser.error('LR schedule must cover all updates after the configured schedule offset')
     output = Path(settings.output)
     if args.benchmark_updates < 0 or args.benchmark_warmup < 0:
         parser.error('Benchmark update counts must be nonnegative')
@@ -120,10 +124,14 @@ def main():
         effective_batch=settings.batch_size*settings.gradient_accumulation_steps*accelerator.num_processes,
         optimizer_initial_state_entries=len(optimizer.state), optimizer_reinitialized=True,
         scheduler_reinitialized=True, initial_new_step=0, source_checkpoint_step=report.get('source_checkpoint_step'),
+        schedule_step_offset=schedule_offset, schedule_total_steps=schedule_total_steps,
         lr_groups=[dict(loaded=g['loaded'], base_lr=g['base_lr'], parameter_tensors=len(g['params'])) for g in groups])
     (output/f'runtime-rank{accelerator.process_index}.json').write_text(json.dumps(runtime, indent=2))
     if settings.get('warmstart_model'):
-        assert accelerator.num_processes == 2 and runtime['effective_batch'] == 80
+        if accelerator.num_processes != settings.get('expected_world_size', 2):
+            raise ValueError('Warmstart world size differs from the configured allocation')
+        if runtime['effective_batch'] != settings.get('expected_effective_batch', 80):
+            raise ValueError('Warmstart effective batch differs from the configured recipe')
     model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
     optimizer.zero_grad()
     step = epoch = 0
@@ -143,11 +151,12 @@ def main():
             loader.set_epoch(epoch)
         for examples in loader:
             with accelerator.accumulate(model):
+                schedule_step = schedule_offset + step
+                progress = min(schedule_step / max(schedule_total_steps, 1), 1)
+                factor = min((schedule_step + 1) / max(settings.warmup_steps, 1), 1) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
                 for group in optimizer.param_groups:
-                    progress = min(step / max(settings.max_steps, 1), 1)
-                    factor = min((step + 1) / max(settings.warmup_steps, 1), 1) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
                     group['lr'] = group['base_lr'] * factor
-                    if group['loaded'] and step < settings.adapter_warmup_steps:
+                    if group['loaded'] and schedule_step < settings.adapter_warmup_steps:
                         group['lr'] = 0.0
                 losses = model(examples=examples)
                 loss = losses['action_loss'] + losses['wm_loss']
@@ -174,7 +183,10 @@ def main():
                                    peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3)
                     benchmark_metrics.append(metrics)
                 metrics.update(rank=accelerator.process_index, world_size=accelerator.num_processes,
-                    source_checkpoint_step=report.get('source_checkpoint_step'), new_run_step=step)
+                    source_checkpoint_step=report.get('source_checkpoint_step'), new_run_step=step,
+                    schedule_step=schedule_offset + step,
+                    lr_loaded=next((group['lr'] for group in optimizer.param_groups if group['loaded']), None),
+                    lr_new=next((group['lr'] for group in optimizer.param_groups if not group['loaded']), None))
                 with (output/f'metrics-rank{accelerator.process_index}.jsonl').open('a') as rank_log:
                     rank_log.write(json.dumps(metrics)+'\n')
                 if accelerator.is_main_process:

@@ -1,4 +1,4 @@
-"""Strict model-only warmstart for the authorized two-A100 migration."""
+"""Strict model-only warmstart with the original optimizer group classification."""
 import json
 from pathlib import Path
 import torch

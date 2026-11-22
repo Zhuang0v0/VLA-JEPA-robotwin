@@ -2,7 +2,7 @@
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
-**2026-11-21，已从单卡 `step-3000.pt` 在两张 A100 80 GB 上启动训练。** 两个 DDP 进程各自加载全部 1617 个模型张量。全局 batch 保持 80，双卡在 20 步窗口内平均每步 14.88 秒，吞吐量为原单卡的 2.18 倍。新阶段重新初始化优化器和学习率调度，每 1000 步保存一次模型。RoboTwin 策略评测待完成。[双卡配方与测速](docs/DUAL_GPU_WARMSTART_20261121.md) · [单卡配方](docs/TRAINING_RECIPE_BATCH80_20261119.md) · [单卡容量实测](docs/SINGLE_GPU_BENCHMARK.md)
+**2026-11-22，已从双卡 `step-8000.pt` 在两节点、四张 A100 80GB 上启动训练。** 每卡 batch 20、全局 batch 80，学习率从原双卡第 8000 步位置继续，新优化器执行剩余 22000 次更新，每 1000 步保存一次模型。真实样本梯度和 checkpoint 对比确认世界模型预测器正在更新。RoboTwin 策略评测待完成。[世界模型核查与四卡配方](docs/WORLD_MODEL_AUDIT_20261122.md) · [双卡配方与测速](docs/DUAL_GPU_WARMSTART_20261121.md) · [单卡配方](docs/TRAINING_RECIPE_BATCH80_20261119.md)
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
