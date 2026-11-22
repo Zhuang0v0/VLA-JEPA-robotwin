@@ -98,7 +98,7 @@ draft 中公共频率保持 `null`，审计后才能设定。若要保持当前 
 
 ## 2026-11-22 实际准备记录
 
-公开 HumanGen 固定为 `971d12e942bf101c0d47716f928b1c044d02ac71`。五源共 36 个机器人压缩包，205,020,515,280 字节；另下载五份分片清单与五份 ICL 配对元数据。此次不下载 human_data 或 human_latents。压缩包中附带的 Wan 机器人 latent 在解压时跳过。
+公开 HumanGen 固定为 `971d12e942bf101c0d47716f928b1c044d02ac71`。五源共 36 个机器人压缩包，205,020,515,280 字节；另下载五份分片清单与五份 ICL 配对元数据。首轮仅下载机器人部分；随后按用户新授权，独立缓存 human_data 的原始人类演示视频，仍不下载 human_latents，也不在当前训练中使用人类视频。压缩包中附带的 Wan 机器人 latent 在解压时跳过。
 
 独立原始数据目录为 `/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/HumanGen_multisource`，控制、校验回执和审计报告在相邻 `multisource_preparation` 目录。当前 RoboTwin-only 运行与已准备的 30000 步后继训练均不修改。下载为后台任务，完整校验/审计结束以前不将这些数据标为可训练。
 
@@ -127,3 +127,11 @@ python -m robotwin_adapt.multisource_audit \
 ```
 
 所有已发现 task 均列入 metadata inventory；上述限制仅约束深度抽样。`--max-tasks-per-source 0` 检查所有已发现任务的指定数量轨迹；`--max-video-frames 0` 对选定视频完整解码，仍不是全数据所有视频的自动放行。
+
+## 人类视频的独立缓存
+
+按用户后续授权，固定相同 HumanGen 发布版本，另行下载公开 `human_data/` 的7个原始生成视频压缩包，共69,242,276,600字节，供后续 context scaling 研究使用。仅缓存、校验压缩包，不解压或加入本次训练。六份 ICL 配对清单按固定版本校验后保留，以便后续按来源、任务和轨迹构建上下文。
+
+压缩包目录为 `/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/human_video_preparation/archives/human_data`，独立 manifest、下载回执和配对清单保存在其上级控制目录。该目录包含 `NOT_FOR_TRAINING.json`，下载状态的 `human_video_download: true` 与训练配置的 `human_video: false` 分别记录。RoboTwin-only 清单和当前/后继训练配方不变，混合配置草案继续禁用。
+
+下载与机器人数据使用相同的 checkpoint 配额保护，并有独立的断点、进度和认证避让；缓存使用本机联网中继，需要本机保持开机联网。未来启用人类视频训练或评测上下文时，再按实验任务划分、配对关系和模型输入格式准备新清单。
