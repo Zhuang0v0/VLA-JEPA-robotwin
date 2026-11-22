@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import numpy as np
@@ -40,7 +41,16 @@ def environment_config(root):
                 policy_name='VLA_JEPA', ckpt_setting='robotwin_adapt')
     return args
 
-def protocol(root, zero_wam):
+def evaluation_tasks(tasks=None):
+    selected = tuple(HELD_OUT if tasks is None else tasks)
+    if (not selected or len(set(selected)) != len(selected)
+            or any(not isinstance(task, str) or re.fullmatch(r'[a-z][a-z0-9_]*', task) is None
+                   for task in selected)):
+        raise ValueError('Require distinct canonical evaluation task names')
+    return tuple(sorted(selected))
+
+def protocol(root, zero_wam, tasks=None):
+    selected = evaluation_tasks(tasks)
     if (root / '.git').exists():
         revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     else:
@@ -50,8 +60,9 @@ def protocol(root, zero_wam):
     if not revision.startswith('2eeec322'):
         raise ValueError('Expected RoboTwin revision 2eeec322')
     hashes = {}
-    # Hash all seven task files, configs, and step limits used by this run.
-    paths = [root / 'envs' / f'{task}.py' for task in sorted(HELD_OUT)]
+    # Retain the held-out fingerprint and bind any additional selected tasks.
+    task_files = set(HELD_OUT) | set(selected)
+    paths = [root / 'envs' / f'{task}.py' for task in sorted(task_files)]
     paths += list((root / 'task_config').rglob('*.yml'))
     for path in paths:
         hashes[str(path.relative_to(root))] = sha256_file(path)
@@ -59,24 +70,65 @@ def protocol(root, zero_wam):
         expected = zero_wam / 'evaluation/robotwin/envs' / f'{task}.py'
         if sha256_file(root / 'envs' / f'{task}.py') != sha256_file(expected):
             raise ValueError(f'Install Zero-WAM success condition for {task} before evaluation')
-    return {'robotwin_revision': revision, 'files_sha256': hashes, 'task_config': 'demo_clean',
-            'expert_seed_filter': EXPERT_SEED_FILTER}
+    fingerprint = {'robotwin_revision': revision, 'files_sha256': hashes, 'task_config': 'demo_clean',
+                   'expert_seed_filter': EXPERT_SEED_FILTER}
+    if tasks is not None:
+        fingerprint['evaluation_tasks'] = list(selected)
+    return fingerprint
 
 def make_env(task):
     return getattr(importlib.import_module(f'envs.{task}'), task)()
+
+def save_partial_bank(path, bank):
+    path = Path(path)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    with temporary.open('w', encoding='utf-8') as destination:
+        json.dump(bank, destination, indent=2)
+        destination.flush()
+        os.fsync(destination.fileno())
+    temporary.replace(path)
 
 def prepare_bank(options, config, fingerprint):
     from description.utils.generate_episode_instructions import generate_episode_descriptions
     from envs.utils.create_actor import UnStableError
     bank = {'protocol': fingerprint, 'accepted_seeds': {}, 'instructions': {}, 'rejected': []}
+    tasks = evaluation_tasks(getattr(options, 'tasks', None) or None)
+    seed_start = getattr(options, 'seed_start', None)
+    if seed_start is not None:
+        if type(seed_start) is not int or seed_start < 0:
+            raise ValueError('Require a nonnegative seed start')
+        bank['seed_start'] = seed_start
+    incremental = getattr(options, 'incremental_bank', False)
+    if incremental:
+        path = Path(options.bank)
+        if path.exists():
+            bank = json.loads(path.read_text())
+            if bank['protocol'] != fingerprint or bank.get('seed_start') != seed_start:
+                raise ValueError('Partial seed bank protocol or seed start changed')
+            if not isinstance(bank.get('next_candidates'), dict):
+                raise ValueError('Partial seed bank has no candidate progress')
+            if any(set(group) - set(tasks) for group in bank['accepted_seeds'].values()):
+                raise ValueError('Partial seed bank contains other tasks')
+        else:
+            bank['next_candidates'] = {}
     for seed in options.seeds:
         seed_key = str(seed)
-        bank['accepted_seeds'][seed_key] = {}
-        bank['instructions'][seed_key] = {}
-        for task in sorted(HELD_OUT):
-            accepted, instructions = [], {}
+        bank['accepted_seeds'].setdefault(seed_key, {})
+        bank['instructions'].setdefault(seed_key, {})
+        if incremental:
+            bank['next_candidates'].setdefault(seed_key, {})
+        for task in tasks:
+            accepted = bank['accepted_seeds'][seed_key].setdefault(task, [])
+            instructions = bank['instructions'][seed_key].setdefault(task, {})
+            first_candidate = 100000 * (1 + seed) if seed_start is None else seed_start + 100000 * seed
+            candidate = bank['next_candidates'][seed_key].get(task, first_candidate) if incremental else first_candidate
+            if (type(candidate) is not int or candidate < first_candidate
+                    or len(accepted) > options.trials or len(set(accepted)) != len(accepted)
+                    or any(type(value) is not int or value >= candidate or str(value) not in instructions
+                           for value in accepted)):
+                raise ValueError('Partial seed bank contains invalid candidate progress')
             env = make_env(task)
-            candidate, attempts = 100000 * (1 + seed), 0
+            attempts = candidate - first_candidate
             while len(accepted) < options.trials:
                 attempts += 1
                 if attempts > options.trials * 100:
@@ -102,15 +154,27 @@ def prepare_bank(options, config, fingerprint):
                     accepted.append(candidate)
                     instructions[str(candidate)] = instruction
                 candidate += 1
+                if incremental:
+                    bank['next_candidates'][seed_key][task] = candidate
+                    save_partial_bank(options.bank, bank)
             bank['accepted_seeds'][seed_key][task] = accepted
             bank['instructions'][seed_key][task] = instructions
-    Path(options.bank).write_text(json.dumps(bank, indent=2))
+    if incremental:
+        save_partial_bank(options.bank, bank)
+    else:
+        Path(options.bank).write_text(json.dumps(bank, indent=2))
 
 def run_bank(options, config, fingerprint):
     from .policy import RobotwinPolicy, execute_prediction
     bank = json.loads(Path(options.bank).read_text())
     if bank['protocol'] != fingerprint:
         raise ValueError('Simulator/config differs from the accepted-seed bank')
+    selected = evaluation_tasks(getattr(options, 'tasks', None) or None)
+    if getattr(options, 'tasks', None) and any(set(tasks) != set(selected)
+                                               for tasks in bank['accepted_seeds'].values()):
+        raise ValueError('Accepted-seed bank differs from the selected evaluation tasks')
+    if getattr(options, 'seed_start', None) is not None and bank.get('seed_start') != options.seed_start:
+        raise ValueError('Accepted-seed bank differs from the selected seed start')
     policy = RobotwinPolicy(options.run, options.checkpoint, options.device)
     output = Path(options.records)
     # No resume-by-skipping: preserve one independently complete result set.
@@ -124,7 +188,7 @@ def run_bank(options, config, fingerprint):
         }, indent=2))
         for seed, tasks in bank['accepted_seeds'].items():
             for task, episode_seeds in tasks.items():
-                if task not in HELD_OUT:
+                if task not in selected:
                     raise ValueError('Unknown evaluation task')
                 env = make_env(task)
                 for episode_id, episode_seed in enumerate(episode_seeds):
@@ -155,6 +219,8 @@ def main():
     parser.add_argument('--bank', required=True)
     parser.add_argument('--seeds', nargs='+', type=int, default=[0, 1, 2])
     parser.add_argument('--trials', type=int, default=100)
+    parser.add_argument('--tasks', nargs='+', help='Canonical task names; defaults to the seven held-out tasks')
+    parser.add_argument('--seed-start', type=int, help='First candidate for seed group zero; groups remain 100000 apart')
     parser.add_argument('--run')
     parser.add_argument('--checkpoint')
     parser.add_argument('--records')
@@ -170,7 +236,11 @@ def main():
         parser.error('rollout needs --run, --checkpoint, --records')
     if options.mode == 'prepare-seeds' and Path(options.bank).exists():
         raise FileExistsError('Seed bank already exists')
-    fingerprint = protocol(root, zero_wam)
+    if options.tasks is not None:
+        options.tasks = list(evaluation_tasks(options.tasks))
+    if options.seed_start is not None and options.seed_start < 0:
+        parser.error('seed-start must be nonnegative')
+    fingerprint = protocol(root, zero_wam, options.tasks)
     sys.path.insert(0, str(root))
     os.chdir(root)
     config = environment_config(root)
