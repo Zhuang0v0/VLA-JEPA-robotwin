@@ -6,7 +6,7 @@
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
-已准备后继实验，当前四卡训练成功结束后，复用四卡从 VLA-JEPA Pretrain 起点训练 30000 步，每 1000 步保存一次。学习率和更新计数从 0 开始。[后继基线配方与验收](docs/PRETRAIN_BASELINE_30000_20261122.md)
+已准备独立基线，使用新增四卡和当前四卡中先就绪的一套资源，从 VLA-JEPA Pretrain 起点训练 30000 步，每 1000 步保存一次。新增四卡获批后可直接启动，原四卡需完成当前训练后接续。学习率和更新计数从 0 开始。[基线配方、资源选择与验收](docs/PRETRAIN_BASELINE_30000_20261122.md)
 
 ## 审核与初始化
 
