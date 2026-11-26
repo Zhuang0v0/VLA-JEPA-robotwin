@@ -1,0 +1,2 @@
+{"event": "update", "step": 1, "action_loss": 1.2235214710235596, "wm_loss": 0.1517682522535324, "grad_norm": 3.6543986797332764, "new_lr": 2.0000000000000003e-06, "loaded_lr": 2.0000000000000002e-07}
+{"event": "smoke_complete", "predicted_shape": [1, 7, 16], "reinitialized_gradients": {"model.action_model.action_encoder.layer1.weight": true, "model.action_model.action_decoder.layer2.weight": true, "model.action_model.action_decoder.layer2.bias": true, "model.action_model.state_encoder.layer1.weight": true}, "peak_gpu_gib": null}

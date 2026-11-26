@@ -1,5 +1,7 @@
 # VLA-JEPA → RoboTwin：预训练初始化与重新适配
 
+本分支新增了基于 Hugging Face LeRobot 的独立微调入口，使用每步 16 维的双臂绝对末端动作。[LeRobot 微调、运行方法与验证记录](lerobot_robotwin_finetune/README.md)
+
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
 **2026-11-22，已从双卡 `step-8000.pt` 在两节点、四张 A100 80GB 上启动训练。** 每卡 batch 20、全局 batch 80，学习率从原双卡第 8000 步位置继续，新优化器执行剩余 22000 次更新，每 1000 步保存一次模型。真实样本梯度和 checkpoint 对比确认世界模型预测器正在更新。RoboTwin 策略评测待完成。[世界模型核查与四卡配方](docs/WORLD_MODEL_AUDIT_20261122.md) · [双卡配方与测速](docs/DUAL_GPU_WARMSTART_20261121.md) · [单卡配方](docs/TRAINING_RECIPE_BATCH80_20261119.md)
