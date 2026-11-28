@@ -152,4 +152,9 @@
 - 新增 `robotwin_adapt/profile_human_training.py`，复用正式 `human_train.train`，不复制训练循环或改变DDP通信。完整选定更新以CUDA events测量各阶段，区分正常forward与backward期间checkpoint重算；可选trace仅采最后一个同步microbatch。所有span为inclusive，存在包含及通信重叠，不能直接相加。
 - 诊断driver保留正式15000步LR日程、60000步初始化及原优化器设置，仅在已有更新末尾同步边界提前退出。禁止保存诊断模型/优化器权重和运行验证，隔离在benchmarks/diagnostics子目录。`profile-update=0` 不安装GPU模块hooks、不创建计时events，用于吞吐对照。
 - 采样核查发现约12k人类token主要来自Qwen视频处理器25,165,824总像素的名义预算，换算约12,288视觉token。减帧可能被动态提高空间分辨率抵消。新增 `docs/HUMAN_VIDEO_TOKEN_BUDGET.md` 解释真实网格、Zero-WAM公开入口、像素预算和后续消融；本轮未改变采样或预算。
-- GPU分阶段结果及batch1/累积10与batch2/累积5的等有效batch对照，待实测后追加。
+- 八卡实际诊断完成4次更新，全部rank为 `skipped_updates=0`。所选第3次更新的均值：前向11.900秒、反向24.078秒、优化器0.131秒；Qwen前向7.768秒（decoder3.863、visual3.676），反向中已观察到decoder重算3.438秒、visual重算2.831秒。重算包含在反向中，不另行相加；24.078秒包含所有可训练模块的梯度和通信等待，不能全部归给Qwen。
+- 冻结VJEPA四次编码合计2.240秒/更新，world predictor前向1.198秒；已缩减词表头仅0.0143秒，实测输出为 `[1,1,151936]`，不是全长序列输出。
+- trace默认只采rank0最后一个同步micro。初始NCCL汇总混计 `nccl:all_reduce` annotation和真实kernel；已修复过滤、保留未过滤原报告，并用纯CPU工具离线重算，无需重跑GPU：201个真实kernel合计399.02毫秒，另列201条annotation。持续时间总和可能与计算重叠，不等于可直接节省的通信wall time。
+- 诊断第3次更新受instrumentation影响，trace导出/flush还会污染第4次更新的wall和input_wait，因此两者不用于吞吐结论。吞吐另用 `profile-update=0` 的独立短训对照。
+- 16个实际worker合计96线程（每个6线程），10秒只读观测的同UID总线程304–306，原NPROC软上限1024即可容纳；没有继续提高限制。
+- batch1/累积10的无profiler四步短训完成，后3次更新均值35.745秒，峰值allocated61.01GiB。batch2/累积5等有效batch对照随后记录。

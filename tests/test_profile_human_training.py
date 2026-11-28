@@ -112,11 +112,17 @@ class ProfileContractTests(unittest.TestCase):
     def test_nccl_gpu_and_host_times_are_distinct(self):
         events = [SimpleNamespace(name='ncclDevKernel_AllReduce', device_type='DeviceType.CUDA',
                     time_range=SimpleNamespace(elapsed_us=lambda: 4000)),
+                  SimpleNamespace(name='nccl:all_reduce', device_type='DeviceType.CUDA',
+                    time_range=SimpleNamespace(elapsed_us=lambda: 4000)),
                   SimpleNamespace(name='c10d::allreduce_', device_type='DeviceType.CPU', cpu_time_total=750),
                   SimpleNamespace(name='matmul', device_type='DeviceType.CUDA')]
         report = nccl_summary(events)
         self.assertEqual(report['gpu_kernel_count'], 1)
         self.assertEqual(report['gpu_kernel_duration_sum_ms'], 4)
+        self.assertEqual(report['gpu_annotation_count'], 1)
+        self.assertEqual(report['gpu_annotation_duration_sum_ms'], 4)
+        self.assertEqual(report['gpu_kernels'][0]['name'], 'ncclDevKernel_AllReduce')
+        self.assertEqual(report['gpu_annotations'][0]['name'], 'nccl:all_reduce')
         self.assertEqual(report['cpu_enqueue_operators'][0]['cpu_time_us'], 750)
 
     def test_qwen_layout_resolution_and_unknown_failure(self):

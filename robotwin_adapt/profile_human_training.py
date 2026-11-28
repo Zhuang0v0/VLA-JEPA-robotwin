@@ -146,18 +146,28 @@ def summarize_spans(rows):
 
 def nccl_summary(events):
     """Report actual GPU events separately from CPU c10d enqueue operators."""
-    kernels, host = [], []
+    kernels, annotations, host = [], [], []
     for event in events:
         name = str(event.name)
         device = str(getattr(event, 'device_type', '')).upper()
         if 'CUDA' in device and 'nccl' in name.lower():
             interval = getattr(event, 'time_range', None)
             duration = interval.elapsed_us() if interval is not None else getattr(event, 'device_time_total', 0.)
-            kernels.append(dict(name=name, duration_us=float(duration)))
+            row = dict(name=name, duration_us=float(duration))
+            # Kineto can emit a GPU-side ``nccl:all_reduce`` annotation with
+            # exactly the same interval as its ncclDevKernel_* CUDA kernel.
+            # Counting both doubles communication activity, even before any
+            # compute/communication overlap is considered.
+            if name.strip().lower().startswith('nccl:'):
+                annotations.append(row)
+            else:
+                kernels.append(row)
         elif 'CUDA' not in device and any(token in name.lower() for token in ('c10d', 'nccl')):
             host.append(dict(name=name, cpu_time_us=float(getattr(event, 'cpu_time_total', 0.))))
     return dict(gpu_kernel_count=len(kernels), gpu_kernel_duration_sum_ms=sum(x['duration_us'] for x in kernels)/1000,
-                gpu_kernels=kernels, cpu_enqueue_operators=host,
+                gpu_kernels=kernels, gpu_annotation_count=len(annotations),
+                gpu_annotation_duration_sum_ms=sum(x['duration_us'] for x in annotations)/1000,
+                gpu_annotations=annotations, cpu_enqueue_operators=host,
                 interpretation='GPU kernel durations may overlap compute or each other; do not add to or subtract from update wall time. CPU enqueue time is not NCCL GPU duration.')
 
 
