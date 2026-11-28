@@ -136,3 +136,7 @@
 - 八卡短训均已通过。剔除首步启动开销，workers2的后3步均值35.652秒、前台取数等待0.148秒/更新；workers4为35.741秒、等待0.152秒。两者峰值allocated约61.0GiB，4个worker没有带来可辨认收益，正式选每卡2个worker。
 - 与旧run最近30步53.63秒观测相比，新短训约35.65秒，更新时间缩短约33.5%、吞吐约1.50倍；采样规则也按用户要求改变，这不是算法效果的严格A/B评测。后台processor仍有约12.5秒/更新的CPU工作，但已经与GPU计算重叠，不能把该数值当成前台等待。
 - 最终配置：`human_preprocess_in_workers=true`、`num_workers=2`、spawn/persistent/prefetch1、`human_worker_threads=1`、pin_memory=true、task_sampling=balanced；15000次新更新、有效batch80、LR2e-6/warmup1000、每1000步仅保留最新正式权重，训练内评测关闭。
+- 优化版正式步骤 `1355803.3421` 于19:37启动，八rank全部从原60000步严格载入1617个state-dict key。正式run为 `optimized_20261128/runs/native_video_balanced_workers2_15000updates`，不是benchmark权重续训。
+- 正式运行已产生多次实际更新，剔除首步后均值约35.61秒，前台取数等待约0.145秒/更新；70秒NVML只读采样的八卡平均GPU利用率87.24%，旧run采样为59.59%。GPU空隙明显减少，但未宣称100%利用率或算法效果提升。
+- 原监控工具fork ps时暴露继承的NPROC软上限1024已触及；改用NVML直接读取后确认同UID线程计数1024，训练rank软上限1024、硬上限4126106。已对本训练step3421的33个自有进程在线将软上限提高到4096，硬上限保持原值，未停止或改变模型计算；收据为 `audit/process_budget_applied.json`。这不等于修改系统全局进程限制，也没有申请额外GPU。
+- 正式运行证据为 `audit/OPTIMIZED_TRAINING_STARTED.json`，原始GPU采样在 `audit/speed_diagnosis/`。首次权重仍将在新更新1000步发布；当前新run没有validation目录或训练内评测。

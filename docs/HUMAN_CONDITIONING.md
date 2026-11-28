@@ -61,9 +61,12 @@ VLAJEPA_QWEN_PROCESSOR_PATH="$ROOT/models/Qwen3-VL-2B-Instruct" \
 当前正式八卡使用固定启动器及已核验的配置/代码SHA绑定，复用现有allocation；启动后会执行优化器更新。运行中的新输出不允许重复启动，claim存在时也不自动重启。
 
 ```bash
+ulimit -S -u 4096
 "$MODEL_PY" "$CODE/cluster/hanhai/start_human_after_eval.py" --check-only
 "$MODEL_PY" "$CODE/cluster/hanhai/start_human_after_eval.py" --poll-seconds 15
 ```
+
+本次节点给出的NPROC硬上限为4126106，初始软上限1024曾被多worker/库线程触及；正式step3421已在线调整到4096。未来启动前在现有硬上限允许范围内设置相同软上限，并确认Slurm子进程实际继承；该设置不增加GPU额度、不改系统硬限制。采样监控使用NVML，不需要额外fork ps/nvidia-smi。
 
 先用独立的短测配置验证容量时，显式把 `max_steps` 设为短测更新数、`save_every` 设为对应间隔，并使用新的 `output`。入口没有自动降 batch、降 FPS 或续训的行为。模板的保守 batch 设置不构成与原八卡有效 batch 80 的公平性能对照；正式对照还需统一初始化、数据、有效 batch、优化预算等设置。
 
