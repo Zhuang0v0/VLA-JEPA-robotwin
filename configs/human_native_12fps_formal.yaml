@@ -1,0 +1,47 @@
+# Formal human-demo adaptation; start only after the fixed 60000-step evaluation.
+# 15000 NEW updates from the robot-only 60000-step model; fresh optimizer/RNG.
+seed: 42
+manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json
+source_run: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run
+source_checkpoint: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run/checkpoints/step-60000/model.pt
+source_checkpoint_sha256: c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835
+experiment_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition
+output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/runs/native_video_12fps_formal_15000updates
+human_mode: native_video
+human_fps: 12
+human_pairs: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/icl_pair_rgb_20261125/train_pairs.jsonl
+human_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/icl_pair_rgb_20261125
+human_cache_size: 2
+human_max_input_tokens: 32768
+human_max_frames: null
+qwen_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/Qwen3-VL-2B-Instruct
+vjepa_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/vjepa2-vitl-fpc64-256
+trainable_parameter_dtype: float32
+world_context: causal_prefix
+wm_loss_weight: 0.1
+expected_train_tasks: 43
+video_frames: 8
+action_horizon: 50
+execute_steps: 32
+world_action_token_count: 28
+tail_padding: repeat_last
+padding_supervision: repeat_last_hold_target
+# 8 GPUs x 1 sample/rank x 10 microbatches = effective batch 80.
+batch_size: 1
+gradient_accumulation_steps: 10
+expected_world_size: 8
+expected_effective_batch: 80
+num_workers: 0
+pin_memory: false
+gradient_checkpointing: true
+# All parameters are loaded, so use the former loaded-parameter learning rate.
+learning_rate: 0.000002
+weight_decay: 0.01
+max_grad_norm: 1.0
+warmup_steps: 1000
+max_steps: 15000
+save_every: 1000
+keep_recent_checkpoints: 2
+checkpoint_milestone_every: 5000
+validation_manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/validation_manifest.json
+validation_every: 500

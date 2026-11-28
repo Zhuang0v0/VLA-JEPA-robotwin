@@ -6,6 +6,8 @@ order. This module deliberately does not import the old warmstart contracts.
 """
 import argparse
 from collections.abc import Mapping
+import copy
+from datetime import timedelta
 import hashlib
 import json
 import math
@@ -67,6 +69,18 @@ def validate_settings(settings):
     decay = settings.get('weight_decay', 0.01)
     if isinstance(decay, bool) or not isinstance(decay, (float, int)) or not math.isfinite(decay) or decay < 0:
         raise ValueError('weight_decay must be finite and nonnegative')
+    validation = settings.get('validation_manifest')
+    if validation is not None:
+        if not isinstance(validation, str) or not validation.strip():
+            raise ValueError('validation_manifest must be an explicit nonempty path')
+        for key, default in (('validation_every', 500), ('validation_batch_size', 1)):
+            value = settings.get(key, default)
+            if type(value) is not int or value < 1:
+                raise ValueError(key + ' must be a positive integer')
+        if type(settings.get('validation_seed', 7362)) is not int or settings.get('validation_seed', 7362) < 0:
+            raise ValueError('validation_seed must be a nonnegative integer')
+    elif settings.get('validation_every') not in (None, 0):
+        raise ValueError('validation_every requires a separate validation_manifest')
     return dict(predicted_action_horizon=50, execute_steps=32, world_video_frames=8,
                 world_context='causal_prefix', wm_loss_weight=0.1,
                 tail_padding='repeat_last', padding_supervision='repeat_last_hold_target',
@@ -143,7 +157,105 @@ def prepare_inputs(settings, preflight_report):
                   robot_preflight_sha256=file_sha256(preflight_report),
                   human_sampling_version=store.sampling_version,
                   human_condition=human_condition_config(settings))
+    if settings.get('validation_manifest') is not None:
+        _, _, report['validation'] = prepare_validation(settings, cached['statistics'], store)
     return cached, lengths, store, report
+
+
+def make_validation_selection(dataset):
+    """Match the baseline's sorted three-anchor selection without importing torch."""
+    groups = {}
+    for index, (episode, start) in enumerate(dataset.index):
+        groups.setdefault((episode['task'], episode['episode_id']), {})[int(start)] = index
+    selected = []
+    for (task, episode_id), mapping in sorted(groups.items()):
+        last = max(mapping)
+        for phase, start in (('start', 0), ('middle', last // 2), ('terminal', last)):
+            if start not in mapping:
+                raise ValueError('Validation repeat-last dataset is missing a fixed anchor')
+            selected.append(dict(dataset_index=mapping[start], task=task, episode_id=episode_id,
+                                 start=start, phase=phase))
+    return selected
+
+
+def prepare_validation(settings, statistics, store):
+    """Use train normalization, disjoint seen-task trajectories and baseline anchors."""
+    from .data import EpisodeDataset, read_manifest
+    train = read_manifest(settings['manifest'], settings['expected_train_tasks'])
+    validation = read_manifest(settings['validation_manifest'], settings['expected_train_tasks'])
+    if validation['contract'] != train['contract']:
+        raise ValueError('Validation data contract differs from training')
+    train_keys = {(row['task'], row['episode_id']) for row in train['episodes']}
+    validation_keys = {(row['task'], row['episode_id']) for row in validation['episodes']}
+    train_paths = {str(Path(row['path']).resolve()) for row in train['episodes']}
+    if train_keys & validation_keys or any(str(Path(row['path']).resolve()) in train_paths for row in validation['episodes']):
+        raise ValueError('Validation trajectories overlap the training split')
+    if {row['task'] for row in validation['episodes']} != {row['task'] for row in train['episodes']}:
+        raise ValueError('Validation must use the same seen tasks as training')
+    coverage = store.validate_coverage(validation['episodes'])
+    val_statistics = copy.deepcopy(statistics)
+    val_statistics.pop('padding_counts', None)
+    dataset = EpisodeDataset(settings['validation_manifest'], val_statistics, 8, 50,
+        settings['expected_train_tasks'], tail_padding='repeat_last', human_store=store)
+    selection = make_validation_selection(dataset)
+    source = Path(settings.get('validation_selection', str(Path(settings['source_run']) / 'validation_selection.json')))
+    expected = json.loads(source.read_text(encoding='utf-8'))
+    if selection != expected or len(selection) != 3 * settings['expected_train_tasks']:
+        raise ValueError('Validation anchors differ from the frozen baseline selection')
+    report = dict(manifest_sha256=file_sha256(settings['validation_manifest']),
+        source_selection=str(source.resolve()), source_selection_sha256=file_sha256(source),
+        selected_windows=len(selection), trajectories=len(validation['episodes']),
+        pair_coverage=coverage, train_statistics_reused=True, robot_train_split_disjoint=True,
+        scope='Held-out trajectories from seen training tasks; never the seven unseen tasks')
+    return dataset, selection, report
+
+
+def measure_fixed_validation(model, dataset, selection, statistics, seed=7362, batch_size=1):
+    """Fixed-noise FLOW loss plus the baseline physical probe, restoring RNG/modes."""
+    import random
+    import numpy as np
+    import torch
+    from .stage_metrics import offline_action_probe
+    if not selection or type(batch_size) is not int or batch_size < 1:
+        raise ValueError('Fixed validation requires nonempty anchors and a positive batch size')
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    cpu_state = torch.get_rng_state()
+    cuda_states = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    modes = [(module, module.training) for module in model.modules()]
+    sums = [0.0, 0.0]
+    try:
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+        model.eval()
+        with torch.inference_mode():
+            for start in range(0, len(selection), batch_size):
+                anchors = selection[start:start + batch_size]
+                examples = [dataset[row['dataset_index']] for row in anchors]
+                if any(example.get('human_demo') is None for example in examples):
+                    raise ValueError('Fixed human validation requires the paired human demonstration')
+                losses = model(examples=examples)
+                for index, key in enumerate(('action_loss', 'wm_loss')):
+                    value = losses[key]
+                    if value.numel() != 1 or not bool(torch.isfinite(value)):
+                        raise FloatingPointError('Nonfinite or nonscalar validation ' + key)
+                    sums[index] += float(value.detach()) * len(examples)
+        action_probe = offline_action_probe(model, dataset, selection, statistics, seed=seed, batch_size=batch_size)
+        return dict(action_loss=sums[0] / len(selection), weighted_wm_loss=sums[1] / len(selection),
+            total_loss=sum(sums) / len(selection), windows=len(selection), seed=seed,
+            noise_policy='Fixed validation RNG reset at each measurement',
+            action_prediction=action_probe,
+            scope='Fixed seen-task held-out trajectories; not unseen-task tuning or closed-loop success')
+    finally:
+        for module, training in modes:
+            module.training = training
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+        torch.set_rng_state(cpu_state)
+        if cuda_states is not None:
+            torch.cuda.set_rng_state_all(cuda_states)
 
 
 def strict_model_load(model, checkpoint, expected_sha256):
@@ -244,11 +356,18 @@ def record_human_input_audit(output, audit, examples, *, rank, epoch, target_upd
     return row
 
 
+def accumulation_plugin(settings):
+    """Keep complete accumulation groups even when a loader epoch ends mid-group."""
+    from accelerate.utils import GradientAccumulationPlugin
+    return GradientAccumulationPlugin(num_steps=settings['gradient_accumulation_steps'],
+                                      sync_with_dataloader=False)
+
+
 def train(settings, cached, lengths, store, preflight):
     import torch
     from torch.utils.data import DataLoader
     from accelerate import Accelerator, DistributedDataParallelKwargs
-    from accelerate.utils import set_seed
+    from accelerate.utils import InitProcessGroupKwargs, set_seed
     from omegaconf import OmegaConf
     from .checkpoint import save_model_snapshot
     from .data import EpisodeDataset, collate_examples
@@ -256,8 +375,9 @@ def train(settings, cached, lengths, store, preflight):
     from .runtime import build_model, make_model_config, select_cuda_device
     from .training_options import loader_options, window_coverage
 
-    accelerator = Accelerator(gradient_accumulation_steps=settings['gradient_accumulation_steps'],
-        mixed_precision='bf16', kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True)])
+    accelerator = Accelerator(gradient_accumulation_plugin=accumulation_plugin(settings),
+        mixed_precision='bf16', kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True),
+            InitProcessGroupKwargs(timeout=timedelta(hours=2))])
     if accelerator.device.type != 'cuda':
         raise RuntimeError('Training requires CUDA/FlashAttention2; use --preflight-only on CPU')
     select_cuda_device(accelerator.device)
@@ -316,6 +436,29 @@ def train(settings, cached, lengths, store, preflight):
     # Reset RNG after construction/loading; no RNG/sampler state is restored.
     set_seed(settings.get('seed', 42) + accelerator.process_index)
     model.train()
+    validation_dataset = validation_selection = None
+    if settings.get('validation_manifest') is not None and accelerator.is_main_process:
+        validation_dataset, validation_selection, validation_binding = prepare_validation(settings, cached['statistics'], store)
+        _write_json(output / 'validation_selection.json', validation_selection)
+        _write_json(output / 'validation_binding.json', validation_binding)
+        (output / 'validation').mkdir(exist_ok=False)
+    def validate(completed_step):
+        accelerator.wait_for_everyone()
+        if accelerator.is_main_process:
+            print(json.dumps(dict(phase='fixed_validation_start', step=completed_step,
+                                  windows=len(validation_selection))), flush=True)
+            measured = measure_fixed_validation(accelerator.unwrap_model(model), validation_dataset,
+                validation_selection, cached['statistics'], seed=settings.get('validation_seed', 7362),
+                batch_size=settings.get('validation_batch_size', 1))
+            measured.update(step=completed_step, new_run_step=completed_step)
+            _write_json(output / 'validation' / f'step-{completed_step}.json', measured)
+            summary = {key: value for key, value in measured.items() if key != 'action_prediction'}
+            with (output / 'validation_metrics.jsonl').open('a', encoding='utf-8') as handle:
+                handle.write(json.dumps(summary, allow_nan=False) + '\n')
+            print(json.dumps(dict(phase='fixed_validation', **summary)), flush=True)
+        accelerator.wait_for_everyone()
+    if settings.get('validation_manifest') is not None:
+        validate(0)
     step = epoch = 0
     totals = torch.zeros(3, dtype=torch.float64, device=accelerator.device)
     micro_count = microbatch_index = 0
@@ -378,6 +521,9 @@ def train(settings, cached, lengths, store, preflight):
                 print(json.dumps(metrics), flush=True)
             totals.zero_()
             micro_count = 0
+            if settings.get('validation_manifest') is not None and (
+                    step % settings.get('validation_every', 500) == 0 or step == settings['max_steps']):
+                validate(step)
             if step % settings['save_every'] == 0 or step == settings['max_steps']:
                 accelerator.wait_for_everyone()
                 state = accelerator.get_state_dict(model)

@@ -1,8 +1,10 @@
 """CPU contracts for the independent human-conditioned training entry point."""
 import copy
+import importlib.util
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 from types import ModuleType
 import unittest
@@ -12,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from robotwin_adapt.human_train import (check_source_config, experiment_paths,
     compact_human_input_audit, file_sha256, human_condition_config, prepare_inputs,
+    make_validation_selection, measure_fixed_validation, prepare_validation,
     record_human_input_audit, strict_model_load, validate_settings)
 
 try:
@@ -50,6 +53,18 @@ class HumanTrainingContractTests(unittest.TestCase):
         human = human_condition_config(settings)
         self.assertEqual((human['mode'], human['fps'], human['max_input_tokens']), ('native_video', 12, 32768))
         self.assertIsNone(human['max_frames'])
+
+    def test_validation_settings_require_a_separate_explicit_split(self):
+        settings = settings_for('unused')
+        settings['validation_every'] = 500
+        with self.assertRaisesRegex(ValueError, 'validation_manifest'):
+            validate_settings(settings)
+        settings['validation_manifest'] = '/fixed/validation.json'
+        validate_settings(settings)
+        for key, value in (('validation_every', 0), ('validation_batch_size', True), ('validation_seed', -1)):
+            bad = dict(settings, **{key: value})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_settings(bad)
 
     def test_rejects_partial_transfer_frame_truncation_and_changed_baseline(self):
         for key, value in [('initialization', 'partial'), ('warmstart_model', '/old/model.pt'),
@@ -228,6 +243,149 @@ class HumanMicrobatchAuditTests(unittest.TestCase):
                 record_human_input_audit(name, None, examples, rank=0, epoch=0,
                     target_update_step=1, microbatch_index=2, microbatch_in_update=2)
             self.assertEqual(path.read_text(), before)
+
+
+class FixedValidationSplitTests(unittest.TestCase):
+    def build_split(self, folder):
+        import numpy as np
+        from robotwin_adapt.data import CAMERAS, EpisodeDataset, fit_statistics
+        settings = settings_for(folder)
+        settings['validation_manifest'] = str(folder / 'validation.json')
+        Path(settings['source_run']).mkdir()
+        contract = dict(state='eef_absolute_xyzw_16', action='eef_absolute_xyzw_16',
+            alignment='obs_t_before_action_t', alignment_verified=True, color='RGB', fps=50)
+        for episode_id, length, filename in ((0, 3, 'manifest.json'), (1, 4, 'validation.json')):
+            state = np.zeros((length, 16), np.float32)
+            state[:, 6] = state[:, 14] = 1
+            video = np.zeros((length, 2, 2, 3), np.uint8)
+            np.savez(folder / f'episode-{episode_id}.npz', state=state, action=state,
+                     timestamp=np.arange(length) / 50, **{camera: video for camera in CAMERAS})
+            (folder / filename).write_text(json.dumps(dict(contract=contract, episodes=[dict(
+                task='click_bell', episode_id=episode_id, path=f'episode-{episode_id}.npz', instruction='click')])))
+        statistics = fit_statistics(settings['manifest'], 8, 50, 1, tail_padding='repeat_last')
+        val_statistics = copy.deepcopy(statistics)
+        val_statistics.pop('padding_counts')
+        dataset = EpisodeDataset(settings['validation_manifest'], val_statistics, 8, 50, 1, tail_padding='repeat_last')
+        source = Path(settings['source_run']) / 'validation_selection.json'
+        source.write_text(json.dumps(make_validation_selection(dataset)))
+        class Store:
+            def validate_coverage(self, episodes):
+                return {'pairs': len(episodes)}
+        return settings, statistics, Store(), source
+
+    def test_reuses_train_statistics_and_exact_disjoint_baseline_anchors(self):
+        with tempfile.TemporaryDirectory() as name:
+            settings, statistics, store, source = self.build_split(Path(name))
+            original = copy.deepcopy(statistics)
+            dataset, selection, report = prepare_validation(settings, statistics, store)
+            self.assertEqual(selection, json.loads(source.read_text()))
+            self.assertEqual([row['start'] for row in selection], [0, 1, 3])
+            self.assertEqual(report['selected_windows'], 3)
+            self.assertEqual(report['pair_coverage'], {'pairs': 1})
+            self.assertTrue(report['robot_train_split_disjoint'])
+            self.assertEqual(dataset.statistics['action'], statistics['action'])
+            self.assertEqual(statistics, original)
+
+    def test_training_overlap_and_changed_frozen_selection_fail(self):
+        with tempfile.TemporaryDirectory() as name:
+            settings, statistics, store, source = self.build_split(Path(name))
+            overlap = dict(settings, validation_manifest=settings['manifest'])
+            with self.assertRaisesRegex(ValueError, 'overlap'):
+                prepare_validation(overlap, statistics, store)
+            changed = json.loads(source.read_text())
+            changed[0]['start'] = 1
+            source.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, 'frozen baseline'):
+                prepare_validation(settings, statistics, store)
+
+
+@unittest.skipUnless(torch is not None and importlib.util.find_spec('accelerate'), 'CPU PyTorch and Accelerate are required')
+class CrossEpochAccumulationTests(unittest.TestCase):
+    def test_partial_loader_epochs_do_not_shorten_optimizer_updates(self):
+        script = '''
+import torch
+from accelerate import Accelerator
+from robotwin_adapt.human_train import accumulation_plugin
+accelerator = Accelerator(cpu=True, gradient_accumulation_plugin=accumulation_plugin({'gradient_accumulation_steps': 4}))
+model = torch.nn.Linear(1, 1, bias=False)
+with torch.no_grad(): model.weight.fill_(1)
+optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+loader = torch.utils.data.DataLoader(torch.tensor([[1.], [2.], [3.]]), batch_size=1)
+model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
+updates = []
+micro = 0
+for epoch in range(3):
+    for batch in loader:
+        micro += 1
+        with accelerator.accumulate(model):
+            accelerator.backward(model(batch).sum())
+            optimizer.step()
+            optimizer.zero_grad()
+        if accelerator.sync_gradients:
+            updates.append(micro)
+        if micro == 8: break
+    if micro == 8: break
+assert updates == [4, 8], updates
+assert abs(accelerator.unwrap_model(model).weight.item() - 0.625) < 1e-6
+'''
+        result = subprocess.run([sys.executable, '-c', script], cwd=ROOT, capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipIf(torch is None, 'CPU PyTorch is required for fixed validation RNG tests')
+class FixedValidationMeasurementTests(unittest.TestCase):
+    def model(self, fail=False):
+        import random
+        import numpy as np
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.child = torch.nn.Linear(1, 1)
+                self.train()
+                self.child.eval()
+            def forward(self, examples):
+                value = torch.rand(()) + random.random() + float(np.random.random())
+                if fail:
+                    raise RuntimeError('deliberate validation failure')
+                return {'action_loss': value, 'wm_loss': value * 0.1}
+        return Model()
+
+    def test_fixed_losses_restore_rng_modes_and_forward_paired_humans(self):
+        import random
+        import numpy as np
+        model = self.model()
+        dataset = [{'human_demo': {'human_id': 'validation-human'}}] * 3
+        selection = [{'dataset_index': index} for index in range(3)]
+        random.seed(91); np.random.seed(92); torch.manual_seed(93)
+        python_state, numpy_state, cpu_state = random.getstate(), np.random.get_state(), torch.get_rng_state().clone()
+        def probe(actual, dataset, selection, statistics, seed, batch_size):
+            self.assertIs(actual, model)
+            self.assertFalse(actual.training)
+            random.random(); np.random.random(); torch.rand(())
+            return {'baseline_physical_probe': True, 'seed': seed}
+        with patch('robotwin_adapt.stage_metrics.offline_action_probe', probe):
+            first = measure_fixed_validation(model, dataset, selection, {}, seed=7362)
+            second = measure_fixed_validation(model, dataset, selection, {}, seed=7362)
+        self.assertEqual(first, second)
+        self.assertEqual(first['windows'], 3)
+        self.assertAlmostEqual(first['total_loss'], first['action_loss'] + first['weighted_wm_loss'])
+        self.assertTrue(model.training)
+        self.assertFalse(model.child.training)
+        self.assertEqual(random.getstate(), python_state)
+        after_numpy = np.random.get_state()
+        self.assertEqual(after_numpy[0], numpy_state[0])
+        self.assertTrue(np.array_equal(after_numpy[1], numpy_state[1]))
+        self.assertEqual(after_numpy[2:], numpy_state[2:])
+        self.assertTrue(torch.equal(torch.get_rng_state(), cpu_state))
+
+    def test_validation_exception_restores_modes_rng_and_is_not_skipped(self):
+        model = self.model(fail=True)
+        cpu_state = torch.get_rng_state().clone()
+        with self.assertRaisesRegex(RuntimeError, 'deliberate validation'):
+            measure_fixed_validation(model, [{'human_demo': {}}], [{'dataset_index': 0}], {})
+        self.assertTrue(torch.equal(torch.get_rng_state(), cpu_state))
+        self.assertTrue(model.training)
+        self.assertFalse(model.child.training)
 
 
 @unittest.skipIf(torch is None, 'CPU PyTorch is required for real strict checkpoint tests')

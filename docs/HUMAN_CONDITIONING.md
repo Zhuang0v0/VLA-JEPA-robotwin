@@ -135,3 +135,21 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 当前集群正式闭环评测还涉及 GPU/SAPIEN PCI 绑定、相机采集、规划器运行时与渲染协议。`cluster/hanhai/h50_exec32_eval_template` 及其 H50 生成路径仍属于原固定协议，现已明确拒绝 native checkpoint 或 human map；不能仅换检查点就声称支持本实验。历史评测控制器也不会因改了 `RobotwinPolicy` 自动得到正确的人类示范映射。
 
 `stage_metrics.offline_action_probe` 会从验证 dataset 的 `human_demo` 透传示范，缺失时直接报错；这只是一条离线动作预测 probe，不是闭环成功率。示范交换导致数值变化也只证明输入接通；检验目标语义仍需固定初始场景、不同合法目标示范和对应目标的成功评分。
+
+## 正式训练配置与评测结束门控
+
+正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。保存每1000步、保留最近2份及每5000步里程碑，仍为 model-only。
+
+第0步、每500步和末步使用同训练任务的43条留出轨迹、原基线129固定锚点测量 action loss/WM loss/物理动作误差；采用训练统计量和配对人类视频，不使用七个未见任务。固定验证恢复训练 RNG 与模块模式。正式阶段不是与原60000步模型等训练预算的消融结果。
+
+固定启动器 `cluster/hanhai/start_human_after_eval.py` 仅复用 `1355803/gnode05`，只运行上述正式配置；没有任意命令入口或新 GPU 申请。`audit/formal_launch_binding.json` 必须绑定配置SHA与必须代码文件SHA，双锁和一次性claim防重复启动。当前默认要求60000步评测supervisor COMPLETE、500条原始场景记录完整、50个任务视频覆盖；并检查Slurm步骤和GPU UUID/空闲状态。
+
+检查命令不会创建训练输出或启动claim：
+
+```bash
+"$MODEL_PY" "$CODE/cluster/hanhai/start_human_after_eval.py" --check-only
+```
+
+返回0表示具备启动条件，2表示等待中，1及结构化BLOCKED/FAILED表示仍有明确阻塞。只有真实 `metrics.jsonl` 出现首次更新后，状态才从TRAINING_LAUNCHING改为TRAINING_RUNNING。
+
+2026-11-28 16:10现场评测已退出，但有两条基础设施缺失、终态498/500 INCOMPLETE，因此当前完整500条门控不会放行。未将缺失场景计作策略失败，也没有修改已有评测记录；启动条件待用户明确后处理。
