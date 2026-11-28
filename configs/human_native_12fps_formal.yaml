@@ -26,9 +26,9 @@ execute_steps: 32
 world_action_token_count: 28
 tail_padding: repeat_last
 padding_supervision: repeat_last_hold_target
-# 8 GPUs x 1 sample/rank x 10 microbatches = effective batch 80.
-batch_size: 1
-gradient_accumulation_steps: 10
+# 8 GPUs x 2 samples/rank x 5 microbatches = effective batch 80.
+batch_size: 2
+gradient_accumulation_steps: 5
 expected_world_size: 8
 expected_effective_batch: 80
 num_workers: 2
@@ -40,6 +40,8 @@ prefetch_factor: 1
 human_worker_threads: 1
 pin_memory: true
 gradient_checkpointing: true
+# Applied by the fixed Slurm launcher before torchrun imports PyTorch.
+cuda_allocator_conf: "expandable_segments:True"
 # All parameters are loaded, so use the former loaded-parameter learning rate.
 learning_rate: 0.000002
 weight_decay: 0.01

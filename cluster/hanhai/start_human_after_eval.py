@@ -319,7 +319,8 @@ def training_command():
         '--job-name=human-native12-balanced-p2', '/usr/bin/env', 'CUDA_VISIBLE_DEVICES=' + ','.join(UUIDS),
         'OMP_NUM_THREADS=2', 'MKL_NUM_THREADS=2', 'OPENBLAS_NUM_THREADS=2',
         'TOKENIZERS_PARALLELISM=false', 'PYTHONDONTWRITEBYTECODE=1', 'HF_HUB_OFFLINE=1',
-        'TRANSFORMERS_OFFLINE=1', str(PYTHON), '-u', '-m', 'torch.distributed.run',
+        'TRANSFORMERS_OFFLINE=1', 'PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True',
+        str(PYTHON), '-u', '-m', 'torch.distributed.run',
         '--standalone', '--nnodes=1', '--nproc_per_node=8', '--module', 'robotwin_adapt.human_train',
         '--config', str(CONFIG), '--preflight-report', str(PREFLIGHT)]
 

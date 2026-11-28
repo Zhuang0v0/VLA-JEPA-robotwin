@@ -139,13 +139,19 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 
 ## 正式训练配置与评测结束门控
 
-正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
+正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=2、累积5次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
 
 性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。同八卡短训中workers2/4分别约35.65/35.74秒/更新，因此正式使用 `num_workers: 2`、persistent worker、prefetch_factor=1；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
 
 `task_sampling: balanced` 表示先等概率选43个训练任务，再在任务中均匀抽有效窗口、有放回；每任务概率1/43，有限batch不强制同数。固定seed/epoch生成全局流，仅由Accelerate分片一次；规则和概率保存于task_sampling.json。Zero-WAM公开RoboTwin单源路径实际使用拼接后的普通DistributedSampler，本版本是用户明确要求的任务平衡适配，不声称原样复用其公开单源sampler。
 
 native human hidden-only路径设置 `logits_to_keep=1`，保留动作使用的隐藏特征；有文本labels的CE及无human基线路径保留原输出语义。真实tiny-Qwen测试核对了最后隐藏特征与hidden-loss梯度的一致性。
+
+2026-11-28第二轮性能修复将FFmpeg解码限制为单线程，并在结束或异常时立即关闭解码迭代器、codec与容器，保留原12Hz/实际PTS/终帧采样。16个实际worker合计线程由约3876降到96，原NPROC软上限1024即可容纳。
+
+batch2/累积5在默认显存分配器下第三步出现碎片OOM；仅增加 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 后完成独立八卡四步短训，越过同一失败输入。固定Slurm启动器在torchrun启动前设置该环境变量，配置的 `cuda_allocator_conf` 记录此运行要求；直接手动启动训练也需要先设置同一环境变量。保留梯度检查点，不采用全关闭方案。短测后3步约32.81秒/更新，batch1/累积10约35.75秒；这是吞吐结果，不是动作效果验证。
+
+分阶段诊断可用 `robotwin_adapt.profile_human_training`，必须使用独立的diagnostics/profiling/benchmarks输出，保留正式max_steps/LR日程；诊断提前结束且不保存模型/优化器、不评测。`profile-update=0` 用于吞吐对照，非零仅用于分阶段分析。计时span包含子阶段，不能互相相加。人类视频采样与预算说明见 `docs/HUMAN_VIDEO_TOKEN_BUDGET.md`，正式输入仍为完整12Hz和原像素预算。
 
 按用户最新指令，`validation_manifest: null`、`validation_every: 0` 完全关闭训练期验证，包括第0步、周期和末步。代码中的固定验证能力仍可供未来独立实验启用，当前正式训练不调用它。训练 loss 仍正常记录，它是训练批次的优化指标。正式阶段不是与原60000步模型等训练预算的消融结果。
 

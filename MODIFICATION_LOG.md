@@ -157,4 +157,9 @@
 - trace默认只采rank0最后一个同步micro。初始NCCL汇总混计 `nccl:all_reduce` annotation和真实kernel；已修复过滤、保留未过滤原报告，并用纯CPU工具离线重算，无需重跑GPU：201个真实kernel合计399.02毫秒，另列201条annotation。持续时间总和可能与计算重叠，不等于可直接节省的通信wall time。
 - 诊断第3次更新受instrumentation影响，trace导出/flush还会污染第4次更新的wall和input_wait，因此两者不用于吞吐结论。吞吐另用 `profile-update=0` 的独立短训对照。
 - 16个实际worker合计96线程（每个6线程），10秒只读观测的同UID总线程304–306，原NPROC软上限1024即可容纳；没有继续提高限制。
-- batch1/累积10的无profiler四步短训完成，后3次更新均值35.745秒，峰值allocated61.01GiB。batch2/累积5等有效batch对照随后记录。
+- batch1/累积10的无profiler四步短训完成；八rank后3次更新均值35.747秒、最慢rank均值35.749秒，八卡最高allocated61.041GiB、reserved71.504GiB。
+- batch2/累积5默认分配器下第二步约32.684秒，但第三步rank3出现OOM：申请380MiB时只剩341MiB，allocated62.50GiB、reserved未分配14.95GiB。记录失败并保留输出，没有把两步成功当成可用正式配方。
+- 针对此实际碎片问题，仅增加 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，以相同seed/数据/有效batch80从60000步重新做四步隔离短训；八rank全部完成、损失有限、无跳步、无权重/验证输出。与失败试验各rank已完成的11–13个microbatch示范ID/帧数/token数前缀逐项匹配，越过原第三步失败输入。
+- 最终对照八rank均值32.816秒/更新，最慢rank32.824秒，最高allocated70.726GiB、reserved72.053GiB。相对基线最慢rank，吞吐约1.089倍，更新时间缩短约8.18%。这是四步短测，不能声称已经证明15000步全程稳定或动作效果不变。
+- 正式选择batch2/累积5、有效batch80、原梯度检查点全开；固定启动器在torchrun进程启动前设置可扩展显存分配环境变量，YAML记录 `cuda_allocator_conf`。没有通过降低人类FPS、减少token或改变机器人/JEPA目标来取得本轮吞吐收益。
+- 另做纯CPU真实视频预算对照：同一61帧/12Hz示范在原/半/四分之一像素预算下实际视觉token为12121/5952/2728；85帧示范为11438/5590/2709。模型目录配置未修改，未运行模型效果评测，正式预算保持原值。结果支持后续独立空间预算消融，详见采样说明。
