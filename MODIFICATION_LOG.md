@@ -182,3 +182,7 @@
 - 每rank8worker：稳定关键路径中位数14.709秒/更新，前台等待均值0.04966秒、最大0.05795秒，未改善供数。两档都不是DataLoader读取瓶颈；本轮选择每rank4个、八卡共32个worker，保持prefetch1/persistent/spawn及单线程FFmpeg解码。没有仅为增加worker数而继续扩大资源。
 - 32worker观测合计192线程、同UID最多417线程，worker RSS求和约33.93GiB（共享页会重复计数），cgroup memory.current约60.06GB、memory.events中OOM计数0，/dev/shm约503.58GiB可用。原NPROC1024保持，无再次提高限制。GPU短时利用率约56.73%，不能把供数等待很小解释为GPU已满载；更小模型输入下其它计算/主进程调度仍存在。
 - 上述速度按相同accum10/有效batch80计量；此前原预算batch1/accum10约35.75秒，本轮约14.06秒，观测吞吐约2.54倍。比较含预算与worker流水线变化，不是动作效果评测。正式开训会再次从60000步源权重开始，不继承短测六步。
+- 四分之一预算正式训练已重新启动为Slurm步骤 `1355803.3444`（human-quarter-acc10），gate PID `1289971`，代码绑定提交 `370df37cd28e01f05ea8dff93df3cd6111fd530a`。正式run为新实验 `runs/native_video_quarter_acc10_15000updates`，八rank严格载入原60000步模型1617个key，无跳过/重置。
+- 北京时间22:06:42完成正式启动核验：八rank均完成9次参数更新，各自90个microbatch，逐update索引严格1～10。最近5次各step最慢rank耗时中位数14.081秒（13.883～14.119秒），全局5.682样本/秒，八rank供数等待均值0.04727秒、最大0.05018秒，约占0.336%。实际人类视觉token均值2718.65、范围2590～2728。
+- 新正式设置确认batch1/accum10/fixed10/有效80、每rank4worker（共32）、视频预算6291456/4096、完整12Hz、任务平衡、梯度检查点及expandable allocator。32worker合计192线程、同UID最多417线程，短时GPU利用率63.25%、最高NVML占用58.62GiB；不将取数等待很小误称为GPU已经满载。
+- 训练内评测关闭，每1000次新更新仅留最新model-only权重；当前尚未到保存点。运行收据 `audit/QUARTER_TRAINING_STARTED.json` 保存实际速度、逐rank微批计数、预算、配置/代码绑定和资源记录，W4/W8相同输入序列核对结果在 `audit/selected_recipe.json`。
