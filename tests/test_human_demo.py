@@ -36,7 +36,8 @@ class FakeContainer:
 
     def __init__(self, frames, *, source_fps=24, declared_count=0):
         self.frames = frames
-        self.streams = SimpleNamespace(video=[SimpleNamespace(average_rate=source_fps, frames=declared_count)])
+        self.streams = SimpleNamespace(video=[SimpleNamespace(average_rate=source_fps, frames=declared_count,
+            codec_context=SimpleNamespace(thread_count=0))])
         self.closed = False
 
     def __enter__(self):
@@ -47,6 +48,7 @@ class FakeContainer:
 
     def decode(self, stream):
         assert stream is self.streams.video[0]
+        assert stream.codec_context.thread_count == 1
         yield from self.frames
 
 def mock_video(testcase, count=60, *, pts=None, origin=1000, source_fps=24, declared_count=0):

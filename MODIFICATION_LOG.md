@@ -140,3 +140,16 @@
 - 正式运行已产生多次实际更新，剔除首步后均值约35.61秒，前台取数等待约0.145秒/更新；70秒NVML只读采样的八卡平均GPU利用率87.24%，旧run采样为59.59%。GPU空隙明显减少，但未宣称100%利用率或算法效果提升。
 - 原监控工具fork ps时暴露继承的NPROC软上限1024已触及；改用NVML直接读取后确认同UID线程计数1024，训练rank软上限1024、硬上限4126106。已对本训练step3421的33个自有进程在线将软上限提高到4096，硬上限保持原值，未停止或改变模型计算；收据为 `audit/process_budget_applied.json`。这不等于修改系统全局进程限制，也没有申请额外GPU。
 - 正式运行证据为 `audit/OPTIMIZED_TRAINING_STARTED.json`，原始GPU采样在 `audit/speed_diagnosis/`。首次权重仍将在新更新1000步发布；当前新run没有validation目录或训练内评测。
+
+## 2026-11-28：修复解码资源并按阶段测量 GPU 耗时
+
+- 用户授权按“解码线程修复、GPU分阶段计时、batch/累积或checkpoint对照”的顺序实施。本轮不改变12Hz完整人类示范、机器人目标、任务平衡、60000步初始化、有效batch80或训练内不评测的要求。
+- 原步骤 `1355803.3421` 于20:16停止在61次新更新。尚未到1000步保存点，原训练器没有中途保存接口，未保存参数/优化器状态没有被继承。原日志和代码保留；allocation `1355803` 的八张A100继续保留。
+- 新代码/日志/测试输出位于 `optimized_20261128/phase2_decoder_profile/`，与上一轮隔离。
+- `human_demo.py` 在第一次解码前设置FFmpeg `codec_context.thread_count=1`；退出或异常时依次关闭解码迭代器、PyAV12的codec context、容器。避免解码线程等待Python循环垃圾回收；不在每片热路径执行全局 `gc.collect()`。
+- `tests/test_video_decoder_resources.py` 覆盖正常/异常清理、关闭顺序、主错误保留、自动线程与单线程输出一致，以及禁用GC并持有codec引用时的重复解码。瀚海实际PyAV12.3环境35项解码相关测试通过，另对三段真实生产示范重复验证像素/PTS/帧索引一致与及时关闭，全部通过。
+- 相关worker、Qwen预构建输入、训练契约及门控回归通过；实际原生processor测试在设置真实模型目录后再次通过。新增profiler的8项CPU契约测试通过。测试不属于模型效果评测。
+- 新增 `robotwin_adapt/profile_human_training.py`，复用正式 `human_train.train`，不复制训练循环或改变DDP通信。完整选定更新以CUDA events测量各阶段，区分正常forward与backward期间checkpoint重算；可选trace仅采最后一个同步microbatch。所有span为inclusive，存在包含及通信重叠，不能直接相加。
+- 诊断driver保留正式15000步LR日程、60000步初始化及原优化器设置，仅在已有更新末尾同步边界提前退出。禁止保存诊断模型/优化器权重和运行验证，隔离在benchmarks/diagnostics子目录。`profile-update=0` 不安装GPU模块hooks、不创建计时events，用于吞吐对照。
+- 采样核查发现约12k人类token主要来自Qwen视频处理器25,165,824总像素的名义预算，换算约12,288视觉token。减帧可能被动态提高空间分辨率抵消。新增 `docs/HUMAN_VIDEO_TOKEN_BUDGET.md` 解释真实网格、Zero-WAM公开入口、像素预算和后续消融；本轮未改变采样或预算。
+- GPU分阶段结果及batch1/累积10与batch2/累积5的等有效batch对照，待实测后追加。

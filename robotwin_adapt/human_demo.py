@@ -8,7 +8,9 @@ import json
 import math
 import re
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import sys
 
 import numpy as np
 
@@ -17,6 +19,7 @@ from .data import HELD_OUT
 
 _EPISODE = re.compile(r"episode_(\d+)(?:_(\d+)_(\d+))?\.mp4$")
 SAMPLING_VERSION = 'human_rgb_nearest_pts_12hz_terminal_v1'
+HUMAN_DECODER_THREADS = 1
 
 
 def _positive_fps(value):
@@ -152,6 +155,51 @@ def _open_video(path):
     return av.open(str(path))
 
 
+def _close_decode_resources(decoder, codec, *, preserve_error=False):
+    """Release native decoder state even if Python AV objects await cyclic GC.
+
+    The deployed PyAV 12.x exposes CodecContext.close(strict=False). Recent
+    versions may omit that method; their container context still closes below.
+    Do not force process-wide gc.collect() in every worker's hot input path.
+    """
+    pending = None
+    for resource, kwargs in ((decoder, {}), (codec, {'strict': False})):
+        close = getattr(resource, 'close', None)
+        if callable(close):
+            try:
+                close(**kwargs)
+            except Exception as error:
+                # Always attempt both closes. Keep the original corrupt-video
+                # or PTS error when cleanup itself encounters a secondary error.
+                if pending is None:
+                    pending = error
+    if pending is not None and not preserve_error:
+        raise pending
+
+
+@contextmanager
+def _single_thread_video(path):
+    """Own container, generator and codec for exactly one complete decode."""
+    with _open_video(path) as container:
+        streams = list(container.streams.video)
+        if len(streams) != 1:
+            raise ValueError(f'Expected exactly one human video stream, found {len(streams)}: {path}')
+        stream = streams[0]
+        codec = stream.codec_context
+        decoder = None
+        try:
+            # FFmpeg's automatic count ignores torch.set_num_threads(1). With
+            # many persistent DataLoader workers it can exhaust the UID's task
+            # limit, even after container.close() while cycles await Python GC.
+            # Set this before decoding opens the codec; do not change slice/
+            # frame mode, frame skipping, colour conversion, or PTS sampling.
+            codec.thread_count = HUMAN_DECODER_THREADS
+            decoder = container.decode(stream)
+            yield stream, decoder
+        finally:
+            _close_decode_resources(decoder, codec, preserve_error=sys.exc_info()[0] is not None)
+
+
 def read_video(path, *, human_id=None, fps=12):
     """Decode the entire video and sample nearest PTS on a first-frame 12 Hz grid.
 
@@ -182,16 +230,12 @@ def read_video(path, *, human_id=None, fps=12):
         timestamps.append(timestamp)
 
     try:
-        with _open_video(path) as container:
-            streams = list(container.streams.video)
-            if len(streams) != 1:
-                raise ValueError(f'Expected exactly one human video stream, found {len(streams)}: {path}')
-            stream = streams[0]
+        with _single_thread_video(path) as (stream, decoded_frames):
             source_fps = float(stream.average_rate or 0)
             if not math.isfinite(source_fps) or source_fps <= 0:
                 raise ValueError(f'Human video needs a valid source average frame rate: {path}')
             declared_count = int(stream.frames or 0)
-            for index, frame in enumerate(container.decode(stream)):
+            for index, frame in enumerate(decoded_frames):
                 if getattr(frame, 'is_corrupt', False):
                     raise ValueError(f'Corrupt decoded human video frame {index}: {path}')
                 if frame.pts is None or frame.time_base is None or float(frame.time_base) <= 0:
