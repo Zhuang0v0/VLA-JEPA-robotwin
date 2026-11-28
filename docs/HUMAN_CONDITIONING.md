@@ -141,7 +141,7 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 
 正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、固定累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。`fixed_gradient_accumulation_steps: 10` 与启动器双重校验，覆盖成5会报错。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
 
-性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。原预算历史短训workers2/4分别约35.65/35.74秒/更新；本轮按用户指令，在四分之一预算下重新对比每rank4/8个worker，至少使用每卡4个。persistent worker、prefetch_factor=1保持；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
+性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。原预算历史短训workers2/4分别约35.65/35.74秒/更新；本轮四分之一预算、固定accum10的六步对照中，每rank4/8worker分别约14.06/14.71秒/更新，供数等待均值0.047/0.050秒。因此正式选每rank4个、共32个worker。persistent worker、prefetch_factor=1保持；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
 
 `task_sampling: balanced` 表示先等概率选43个训练任务，再在任务中均匀抽有效窗口、有放回；每任务概率1/43，有限batch不强制同数。固定seed/epoch生成全局流，仅由Accelerate分片一次；规则和概率保存于task_sampling.json。Zero-WAM公开RoboTwin单源路径实际使用拼接后的普通DistributedSampler，本版本是用户明确要求的任务平衡适配，不声称原样复用其公开单源sampler。
 

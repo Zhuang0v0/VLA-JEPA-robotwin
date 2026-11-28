@@ -177,3 +177,8 @@
 - 原生CPU预检发现Transformers4.57混用structured videos_kwargs与flat视频参数会丢失metadata/禁采样标志，导致默认二次抽帧。该错误在GPU训练前被帧数校验拦下；已将显式预算路径的videos/text/common参数完整结构化，旧无预算路径保持原调用。首次失败记录与修复后记录均保留。
 - 瀚海实际环境107项相关测试全部通过、无跳过；另三段真实MP4分别验证12121→2728、12121→2728、11438→2709人类视觉token，机器人图像逐tensor相同，完整帧数、源索引和时间戳相同。
 - 新增 `fixed_gradient_accumulation_steps:10` 的训练配置合同和固定启动器10次累积检查；把累积覆盖为5会报错。worker对照计划为每rank4/8个（总32/64），各6次真实更新、无profiler/评测/快照，剔除前2步后比较第3–6步各step最慢rank耗时；同步记录前台等待、CPU线程/内存、共享内存和GPU状态。结果随后追加。
+- 两档六步短训均已通过：八rank各完成60次microbatch，逐update日志的microbatch_in_update严格为1～10；无跳步、无诊断权重或validation输出。实测人类视觉token均值2718.94，范围2590～2728，机器人图像192 token及完整12Hz保持。
+- 每rank4worker：稳定关键路径中位数14.061秒/更新（四个稳态点13.928/14.066/14.084/14.057），全局5.689样本/秒；八rank前台等待均值0.04735秒、最大0.05047秒/更新，平均约占0.337%。八卡最高allocated55.918GiB、reserved56.412GiB。
+- 每rank8worker：稳定关键路径中位数14.709秒/更新，前台等待均值0.04966秒、最大0.05795秒，未改善供数。两档都不是DataLoader读取瓶颈；本轮选择每rank4个、八卡共32个worker，保持prefetch1/persistent/spawn及单线程FFmpeg解码。没有仅为增加worker数而继续扩大资源。
+- 32worker观测合计192线程、同UID最多417线程，worker RSS求和约33.93GiB（共享页会重复计数），cgroup memory.current约60.06GB、memory.events中OOM计数0，/dev/shm约503.58GiB可用。原NPROC1024保持，无再次提高限制。GPU短时利用率约56.73%，不能把供数等待很小解释为GPU已满载；更小模型输入下其它计算/主进程调度仍存在。
+- 上述速度按相同accum10/有效batch80计量；此前原预算batch1/accum10约35.75秒，本轮约14.06秒，观测吞吐约2.54倍。比较含预算与worker流水线变化，不是动作效果评测。正式开训会再次从60000步源权重开始，不继承短测六步。
