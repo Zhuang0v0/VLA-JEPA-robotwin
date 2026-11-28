@@ -80,7 +80,8 @@ def _image_identity(image):
     return dict(shape=list(pixels.shape), sha256=hashlib.sha256(pixels.tobytes()).hexdigest())
 
 
-def input_binding(images, instructions, human_demos, *, prompt_replace_dict=None, prompt_template=None):
+def input_binding(images, instructions, human_demos, *, prompt_replace_dict=None, prompt_template=None,
+                  video_resize_budget=None):
     """Bind a prepared batch to its actual current robot/human/text conditions."""
     if len(images) != len(instructions) or len(images) != len(human_demos):
         raise ValueError('Prepared Qwen binding batch sizes differ')
@@ -94,6 +95,8 @@ def input_binding(images, instructions, human_demos, *, prompt_replace_dict=None
                 sampling_version=str(demo.get('sampling_version', '')))))
     data = dict(schema_version=1, examples=records, prompt_template=prompt_template,
                 prompt_replace_dict=prompt_replace_dict)
+    if video_resize_budget is not None:
+        data['video_resize_budget'] = dict(video_resize_budget)
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
@@ -134,9 +137,11 @@ def build_qwenvl_inputs_cpu(processor, config, images, instructions, solutions=N
     else:
         human = _get(_get(config, 'framework'), 'human_condition', {})
         batch, audit = process_human_inputs(processor, messages, images, demos,
-                                           max_input_tokens=_get(human, 'max_input_tokens', 32768))
+            max_input_tokens=_get(human, 'max_input_tokens', 32768),
+            video_min_pixels=_get(human, 'video_min_pixels'), video_max_pixels=_get(human, 'video_max_pixels'))
         audit['input_binding'] = input_binding(images, instructions, demos,
-            prompt_replace_dict=prompt_replace_dict, prompt_template=prompt_template)
+            prompt_replace_dict=prompt_replace_dict, prompt_template=prompt_template,
+            video_resize_budget=audit['video_resize_budget'])
     if solutions is not None:
         # Preserve the original action-token-label masking and full CE sequence.
         labels = batch['input_ids'].clone()
@@ -161,15 +166,39 @@ def hidden_only_forward_kwargs(config, kwargs):
     return result
 
 
-def validate_prebuilt_human_inputs(inputs, audit, examples, *, prompt_replace_dict, prompt_template):
+def validate_prebuilt_human_inputs(inputs, audit, examples, *, prompt_replace_dict, prompt_template,
+                                  video_min_pixels=None, video_max_pixels=None, video_processor=None):
     """Reject swapped/stale prebuilt inputs before invoking the GPU backbone."""
     if not isinstance(inputs, Mapping) or not isinstance(audit, Mapping) or audit.get('schema_version') != 1:
         raise ValueError('Prebuilt human inputs require native tensors and a version-1 audit')
     demos = [example.get('human_demo') for example in examples]
     if not demos or any(not isinstance(demo, Mapping) or demo.get('preprocessed') is not True for demo in demos):
         raise ValueError('Prebuilt human inputs need explicit compact human metadata')
+    from .human_inputs import resolve_video_resize_budget, video_grid_pixel_budget, video_pixel_limits, _array
+    requested = video_pixel_limits(video_min_pixels, video_max_pixels)
+    resize_budget = audit.get('video_resize_budget')
+    if resize_budget is None:
+        if requested is not None:
+            raise ValueError('Prebuilt human video budget is missing for the explicit model configuration')
+    else:
+        if not isinstance(resize_budget, Mapping):
+            raise ValueError('Prebuilt human video budget must be an audit mapping')
+        mode = 'explicit' if requested is not None else 'processor_default'
+        if resize_budget.get('mode') != mode:
+            raise ValueError('Worker human video budget mode differs from the loaded model')
+        if requested is not None and any(resize_budget.get(key) != value for key,value in requested.items()):
+            raise ValueError('Worker human video pixel budget differs from the loaded model')
+        if video_processor is not None:
+            expected_budget = resolve_video_resize_budget(video_processor,
+                video_min_pixels=video_min_pixels, video_max_pixels=video_max_pixels)
+            if dict(resize_budget) != expected_budget:
+                raise ValueError('Worker effective human video budget differs from the loaded processor')
+        if (audit.get('video_max_pixels') != resize_budget.get('max_pixels')
+                or audit.get('video_min_pixels') != resize_budget.get('min_pixels')):
+            raise ValueError('Prebuilt effective video pixel budget audit is inconsistent')
     expected = input_binding([example['image'] for example in examples], [example['lang'] for example in examples],
-                            demos, prompt_replace_dict=prompt_replace_dict, prompt_template=prompt_template)
+        demos, prompt_replace_dict=prompt_replace_dict, prompt_template=prompt_template,
+        video_resize_budget=resize_budget)
     if audit.get('input_binding') != expected:
         raise ValueError('Prebuilt Qwen inputs do not match the current robot/human/instruction batch')
     ids, mask = inputs.get('input_ids'), inputs.get('attention_mask')
@@ -186,11 +215,29 @@ def validate_prebuilt_human_inputs(inputs, audit, examples, *, prompt_replace_di
         raise ValueError('Prebuilt audit does not cover the entire batch')
     if len(inputs['video_grid_thw']) != len(examples) or len(inputs['image_grid_thw']) != sum(len(x['image']) for x in examples):
         raise ValueError('Prebuilt native inputs lost a robot image or human video')
-    for row, demo in zip(rows, demos):
+    grids = _array(inputs['video_grid_thw'])
+    if grids.shape != (len(examples), 3) or grids.dtype.kind not in 'iu' or np.any(grids <= 0):
+        raise ValueError('Prebuilt video grid must contain one valid grid per human condition')
+    if len(inputs['pixel_values_videos']) != int(np.prod(grids, axis=1).sum()):
+        raise ValueError('Prebuilt video pixel rows differ from the actual grids')
+    for row, demo, grid in zip(rows, demos, grids):
         if (row.get('human_id') != demo.get('human_id') or row.get('sampled_frames') != _sampled_frames(demo)
                 or row.get('source_frame_count') != demo.get('source_frame_count')):
             raise ValueError('Prebuilt frame/identity audit differs from the human condition')
         for key in ('source_fps', 'sampling_fps'):
             if not math.isclose(float(row.get(key, 0)), float(demo[key]), rel_tol=0, abs_tol=1e-6):
                 raise ValueError('Prebuilt human timing differs: ' + key)
+        if resize_budget is not None:
+            if row.get('video_grid_thw') != grid.astype(int).tolist():
+                raise ValueError('Prebuilt human video grid differs from its audit')
+            temporal, merge = resize_budget.get('temporal_patch_size'), resize_budget.get('merge_size')
+            if temporal is not None and (int(grid[0])*temporal != row.get('processor_frames')
+                    or int(grid[0])*temporal != math.ceil(_sampled_frames(demo)/temporal)*temporal):
+                raise ValueError('Prebuilt human grid changed the sampled frame coverage')
+            if merge is not None and (any(int(x)%merge for x in grid[1:])
+                    or int(np.prod(grid))//merge**2 != row.get('video_visual_tokens')):
+                raise ValueError('Prebuilt human grid changed its video visual token count')
+            pixels = video_grid_pixel_budget(grid, _sampled_frames(demo), resize_budget)
+            if any(row.get(key) != value for key,value in pixels.items()):
+                raise ValueError('Prebuilt human video pixel volume differs from its budget audit')
     return inputs

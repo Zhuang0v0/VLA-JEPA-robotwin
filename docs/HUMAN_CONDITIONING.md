@@ -139,9 +139,9 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 
 ## 正式训练配置与评测结束门控
 
-正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=2、累积5次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
+正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、固定累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。`fixed_gradient_accumulation_steps: 10` 与启动器双重校验，覆盖成5会报错。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
 
-性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。同八卡短训中workers2/4分别约35.65/35.74秒/更新，因此正式使用 `num_workers: 2`、persistent worker、prefetch_factor=1；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
+性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。原预算历史短训workers2/4分别约35.65/35.74秒/更新；本轮按用户指令，在四分之一预算下重新对比每rank4/8个worker，至少使用每卡4个。persistent worker、prefetch_factor=1保持；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
 
 `task_sampling: balanced` 表示先等概率选43个训练任务，再在任务中均匀抽有效窗口、有放回；每任务概率1/43，有限batch不强制同数。固定seed/epoch生成全局流，仅由Accelerate分片一次；规则和概率保存于task_sampling.json。Zero-WAM公开RoboTwin单源路径实际使用拼接后的普通DistributedSampler，本版本是用户明确要求的任务平衡适配，不声称原样复用其公开单源sampler。
 
@@ -149,9 +149,13 @@ native human hidden-only路径设置 `logits_to_keep=1`，保留动作使用的�
 
 2026-11-28第二轮性能修复将FFmpeg解码限制为单线程，并在结束或异常时立即关闭解码迭代器、codec与容器，保留原12Hz/实际PTS/终帧采样。16个实际worker合计线程由约3876降到96，原NPROC软上限1024即可容纳。
 
-batch2/累积5在默认显存分配器下第三步出现碎片OOM；仅增加 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 后完成独立八卡四步短训，越过同一失败输入。固定Slurm启动器在torchrun启动前设置该环境变量，配置的 `cuda_allocator_conf` 记录此运行要求；直接手动启动训练也需要先设置同一环境变量。保留梯度检查点，不采用全关闭方案。短测后3步约32.81秒/更新，batch1/累积10约35.75秒；这是吞吐结果，不是动作效果验证。
+上一轮batch2/累积5在默认显存分配器下第三步出现碎片OOM；仅增加 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 后完成独立八卡四步短训，越过同一失败输入。固定Slurm启动器在torchrun启动前设置该环境变量，配置的 `cuda_allocator_conf` 记录此运行要求；直接手动启动训练也需要先设置同一环境变量。保留梯度检查点，不采用全关闭方案。该轮短测后3步约32.81秒/更新，原预算batch1/累积10约35.75秒；这是历史吞吐结果，不是当前四分之一预算实测或动作效果验证。
 
-分阶段诊断可用 `robotwin_adapt.profile_human_training`，必须使用独立的diagnostics/profiling/benchmarks输出，保留正式max_steps/LR日程；诊断提前结束且不保存模型/优化器、不评测。`profile-update=0` 用于吞吐对照，非零仅用于分阶段分析。计时span包含子阶段，不能互相相加。人类视频采样与预算说明见 `docs/HUMAN_VIDEO_TOKEN_BUDGET.md`，正式输入仍为完整12Hz和原像素预算。
+当前显式使用 `human_video_max_pixels: 6291456`、`human_video_min_pixels: 4096`，即原视频总像素预算的四分之一，完整12Hz与末帧保留。设置保存为模型 `human_condition.video_max_pixels/video_min_pixels`，worker和模型推理通过同一CPU builder生效。预算仅传入视频processor，机器人图像像素不变。Transformers4.57显式预算路径必须把视频size、metadata、禁二次抽帧一起放入videos_kwargs，并将text/common参数分别结构化，避免混用flat参数使metadata和采样设置丢失。
+
+每microbatch审计并保存实际预算、video_grid_thw、视觉token和像素体积；prebuilt binding也包含预算，模型拒绝旧12k输入冒充四分之一预算。时间patch补齐可能使实际像素体积略高于名义cap，代码核对保守resize参考体积而不误判合法odd帧；真实61/85帧视频验证分别约2728/2709个人类视觉token。机器人50步监督与JEPA未来目标保持原协议。
+
+分阶段诊断可用 `robotwin_adapt.profile_human_training`，必须使用独立的diagnostics/profiling/benchmarks输出，保留正式max_steps/LR日程；诊断提前结束且不保存模型/优化器、不评测。`profile-update=0` 用于吞吐对照，非零仅用于分阶段分析。计时span包含子阶段，不能互相相加。人类视频采样与预算说明见 `docs/HUMAN_VIDEO_TOKEN_BUDGET.md`。
 
 按用户最新指令，`validation_manifest: null`、`validation_every: 0` 完全关闭训练期验证，包括第0步、周期和末步。代码中的固定验证能力仍可供未来独立实验启用，当前正式训练不调用它。训练 loss 仍正常记录，它是训练批次的优化指标。正式阶段不是与原60000步模型等训练预算的消融结果。
 

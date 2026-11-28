@@ -167,3 +167,13 @@
 - 北京时间20:54:38已确认实际完成4次新更新，step4 total loss=2.683911、action loss=2.551633、已加权WM=0.132278；剔除首步后3步均值32.569秒。八rank实际环境均为可扩展分配，16个worker合计96线程、同UID总线程305，20秒只读NVML观测平均GPU利用率89.25%。这些短时数据不代表完整训练平均或算法收益。
 - 实际保存的设置再次核验：batch2/累积5/有效80、workers2、task_sampling=balanced、完整12Hz、原token预算、梯度检查点开启；`validation_manifest=null`、`validation_every=0`、`save_every=1000`、`keep_recent_checkpoints=1`。尚未到1000步，没有发布新权重，也没有validation输出。
 - 正式运行收据为新实验 `audit/PHASE2_TRAINING_STARTED.json`，逐文件配置/代码绑定、CPU回归、GPU事件、NCCL原始与去重记录、失败及成功吞吐对照、输入前缀匹配与视频预算计数均保留在对应 `audit/` 和 `benchmarks/`。
+
+## 2026-11-28：按用户指令切换四分之一预算，固定累积10次
+
+- 用户明确要求停止当前训练，使用四分之一人类视频预算、worker不能太少，且每次参数更新必须保持10个梯度累积microbatch。本轮固定八卡×batch1×accum10=有效80，不再采用上一轮batch2/accum5。
+- 原步骤 `1355803.3436` 于21:26停止在63次新更新，未到1000保存点，无新快照。原代码、日志和输出保留，八卡allocation `1355803` 保留。新实验根为 `experiments/20261128_k50h32_human_condition/quarter_budget_acc10_20261128`；仍从原机器人60000步权重严格初始化，不继承这63步未保存状态。
+- 新分支 `codex/human-quarter-budget-acc10-20261128`。配置显式视频max_pixels=6291456、min_pixels=4096；完整12Hz、源索引/时间戳、末帧、机器人图像、50步监督和JEPA目标保持原协议。梯度检查点与expandable allocator保留。
+- `human_inputs/qwen_inputs` 在共享CPU builder只应用视频size，worker与模型端推理一致；有效预算写入审计、输入binding和saved model config。prebuilt路径核对预算、真实grid/patchrows/token数与resize参考体积，拒绝旧12k输入冒充新预算。odd帧补齐的实际像素体积与名义resize预算分开核对。
+- 原生CPU预检发现Transformers4.57混用structured videos_kwargs与flat视频参数会丢失metadata/禁采样标志，导致默认二次抽帧。该错误在GPU训练前被帧数校验拦下；已将显式预算路径的videos/text/common参数完整结构化，旧无预算路径保持原调用。首次失败记录与修复后记录均保留。
+- 瀚海实际环境107项相关测试全部通过、无跳过；另三段真实MP4分别验证12121→2728、12121→2728、11438→2709人类视觉token，机器人图像逐tensor相同，完整帧数、源索引和时间戳相同。
+- 新增 `fixed_gradient_accumulation_steps:10` 的训练配置合同和固定启动器10次累积检查；把累积覆盖为5会报错。worker对照计划为每rank4/8个（总32/64），各6次真实更新、无profiler/评测/快照，剔除前2步后比较第3–6步各step最慢rank耗时；同步记录前台等待、CPU线程/内存、共享内存和GPU状态。结果随后追加。

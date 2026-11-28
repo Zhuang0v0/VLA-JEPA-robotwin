@@ -1,12 +1,12 @@
-# Optimized task-balanced human-demo retraining from the robot-only 60000-step model.
+# Quarter-budget human-video training; keep TEN accumulation microbatches.
 # 15000 NEW updates from the robot-only 60000-step model; fresh optimizer/RNG.
 seed: 42
 manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json
 source_run: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run
 source_checkpoint: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run/checkpoints/step-60000/model.pt
 source_checkpoint_sha256: c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835
-experiment_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/optimized_20261128/phase2_decoder_profile
-output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/optimized_20261128/phase2_decoder_profile/runs/native_video_balanced_workers2_15000updates
+experiment_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/quarter_budget_acc10_20261128
+output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/quarter_budget_acc10_20261128/runs/native_video_quarter_acc10_15000updates
 human_mode: native_video
 human_fps: 12
 human_pairs: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/icl_pair_rgb_20261125/train_pairs.jsonl
@@ -14,6 +14,9 @@ human_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/icl_pair_rgb
 human_cache_size: 2
 human_max_input_tokens: 32768
 human_max_frames: null
+# One quarter of the original 25,165,824 video-pixel budget; FPS unchanged.
+human_video_max_pixels: 6291456
+human_video_min_pixels: 4096
 qwen_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/Qwen3-VL-2B-Instruct
 vjepa_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/vjepa2-vitl-fpc64-256
 trainable_parameter_dtype: float32
@@ -26,12 +29,13 @@ execute_steps: 32
 world_action_token_count: 28
 tail_padding: repeat_last
 padding_supervision: repeat_last_hold_target
-# 8 GPUs x 2 samples/rank x 5 microbatches = effective batch 80.
-batch_size: 2
-gradient_accumulation_steps: 5
+# 8 GPUs x 1 sample/rank x TEN microbatches = effective batch 80.
+batch_size: 1
+gradient_accumulation_steps: 10
+fixed_gradient_accumulation_steps: 10
 expected_world_size: 8
 expected_effective_batch: 80
-num_workers: 2
+num_workers: 4
 human_preprocess_in_workers: true
 task_sampling: balanced
 multiprocessing_context: spawn

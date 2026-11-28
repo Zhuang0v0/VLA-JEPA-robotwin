@@ -164,6 +164,9 @@ class BindingAndResourceTests(unittest.TestCase):
             path.write_text('# reviewed code\n', encoding='utf-8')
         write(config, dict(source_checkpoint_sha256=gate.CHECKPOINT_SHA,
               human_mode='native_video', human_fps=12, expected_world_size=8,
+              batch_size=1, gradient_accumulation_steps=10, fixed_gradient_accumulation_steps=10,
+              expected_effective_batch=80, human_video_max_pixels=6291456,
+              human_video_min_pixels=4096, num_workers=4,
               output=str(root / 'runs/formal'), max_steps=30000))
         binding = root / 'audit/formal_launch_binding.json'
         write(binding, dict(schema='human_formal_launch_v1', completion_policy='full_500',

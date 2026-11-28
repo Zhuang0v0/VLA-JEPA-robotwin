@@ -48,12 +48,15 @@ def make_model_config(settings):
     if human_mode not in ('none', 'native_video'):
         raise ValueError('human_mode must be none or native_video')
     if human_mode == 'native_video':
+        from robotwin_adapt.human_train import human_video_pixel_budget
         fps = float(getattr(settings, 'human_fps', 12))
         limit = getattr(settings, 'human_max_input_tokens', 32768)
         if fps != 12 or type(limit) is not int or limit < 1:
             raise ValueError('Human conditions require full-duration 12 fps and a positive input-token budget')
         cfg.framework.human_condition = dict(mode=human_mode, fps=fps, max_input_tokens=limit,
-                                            max_frames=None, coverage='full_duration')
+            max_frames=None, coverage='full_duration', **human_video_pixel_budget({
+                key: getattr(settings, key, None)
+                for key in ('human_video_max_pixels', 'human_video_min_pixels')}))
     return cfg
 
 def build_model(cfg):

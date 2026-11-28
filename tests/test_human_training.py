@@ -54,6 +54,70 @@ class HumanTrainingContractTests(unittest.TestCase):
         self.assertEqual((human['mode'], human['fps'], human['max_input_tokens']), ('native_video', 12, 32768))
         self.assertIsNone(human['max_frames'])
 
+    def test_video_pixel_budget_is_optional_and_survives_saved_model_config(self):
+        settings = settings_for('unused')
+        original = human_condition_config(settings)
+        self.assertNotIn('video_max_pixels', original)
+        self.assertNotIn('video_min_pixels', original)
+        settings.update(human_video_max_pixels=6291456, human_video_min_pixels=4096)
+        validate_settings(settings)
+        config = {'framework': {'human_condition': human_condition_config(settings)}}
+        restored = json.loads(json.dumps(config))['framework']['human_condition']
+        self.assertEqual(restored['video_max_pixels'], 6291456)
+        self.assertEqual(restored['video_min_pixels'], 4096)
+        self.assertEqual(restored['fps'], 12)
+        self.assertIsNone(restored['max_frames'])
+
+    def test_invalid_video_pixel_budget_is_rejected(self):
+        for change in (dict(human_video_max_pixels=0), dict(human_video_min_pixels=-1),
+                       dict(human_video_max_pixels=True), dict(human_video_min_pixels=4096.0),
+                       dict(human_video_max_pixels=6291456),
+                       dict(human_video_min_pixels=8192, human_video_max_pixels=4096)):
+            with self.subTest(change=change):
+                settings = dict(settings_for('unused'), **change)
+                with self.assertRaises(ValueError):
+                    validate_settings(settings)
+                with self.assertRaises(ValueError):
+                    human_condition_config(settings)
+
+    def test_fixed_accumulation_contract_rejects_five_instead_of_ten(self):
+        settings = settings_for('unused')
+        # Historical configurations remain free to declare another count.
+        settings['gradient_accumulation_steps'] = 5
+        validate_settings(settings)
+        settings['fixed_gradient_accumulation_steps'] = 10
+        with self.assertRaisesRegex(ValueError, 'must equal fixed_gradient_accumulation_steps'):
+            validate_settings(settings)
+        settings['gradient_accumulation_steps'] = 10
+        validate_settings(settings)
+        for value in (0, -1, True, 10.0):
+            with self.subTest(value=value):
+                changed = dict(settings, fixed_gradient_accumulation_steps=value)
+                with self.assertRaisesRegex(ValueError, 'positive integer'):
+                    validate_settings(changed)
+
+    def test_runtime_factory_preserves_video_budget_for_saved_inference_config(self):
+        import ast
+        from types import SimpleNamespace
+        # Execute the real factory with a tiny configuration tree instead of
+        # importing model dependencies or downloading OmegaConf/model assets.
+        node = next(node for node in ast.parse((ROOT / 'robotwin_adapt/runtime.py').read_text(encoding='utf-8')).body
+                    if isinstance(node, ast.FunctionDef) and node.name == 'make_model_config')
+        for use_pixels in (False, True):
+            config = SimpleNamespace(framework=SimpleNamespace(qwenvl=SimpleNamespace(),
+                vj2_model=SimpleNamespace(), action_model=SimpleNamespace()),
+                trainer=SimpleNamespace(), datasets=SimpleNamespace(vla_data=SimpleNamespace()))
+            namespace = {'ROOT': ROOT, 'OmegaConf': SimpleNamespace(load=lambda path: config)}
+            exec(compile(ast.Module(body=[node], type_ignores=[]), 'runtime.py', 'exec'), namespace)
+            values = settings_for('unused')
+            if use_pixels:
+                values.update(human_video_max_pixels=6291456, human_video_min_pixels=4096)
+            result = namespace['make_model_config'](SimpleNamespace(**values))
+            saved = json.loads(json.dumps(result.framework.human_condition))
+            expected = human_condition_config(values)
+            for field in ('video_max_pixels', 'video_min_pixels'):
+                self.assertEqual(saved.get(field), expected.get(field))
+
     def test_validation_settings_require_a_separate_explicit_split(self):
         settings = settings_for('unused')
         settings['validation_every'] = 500
@@ -179,6 +243,15 @@ class HumanMicrobatchAuditTests(unittest.TestCase):
         return dict(schema_version=1, examples=[row], padded_input_tokens=117,
                     max_input_tokens=32768), [dict(human_demo=demo)]
 
+    def pixel_audit(self, maximum=6291456):
+        audit, examples = self.inputs()
+        audit.update(video_max_pixels=maximum, video_min_pixels=4096,
+                     video_resize_budget=dict(mode='explicit', min_pixels=4096, max_pixels=maximum,
+                                              patch_size=14, merge_size=2, temporal_patch_size=2))
+        audit['examples'][0].update(video_grid_thw=[2, 8, 8], video_pixel_volume=50176,
+                                     budget_reference_pixels=37632)
+        return audit, examples
+
     def test_compact_audit_is_json_serializable_and_omits_large_arrays(self):
         import numpy as np
         audit, examples = self.inputs()
@@ -204,6 +277,64 @@ class HumanMicrobatchAuditTests(unittest.TestCase):
         self.assertEqual([row['microbatch_in_update'] for row in records], [1, 2])
         self.assertEqual([row['target_update_step'] for row in records], [1, 1])
         self.assertTrue(all(row['human_input']['batch_size'] == 1 for row in records))
+
+    def test_configured_video_pixel_budget_is_checked_and_saved_in_microbatch_audit(self):
+        audit, examples = self.pixel_audit()
+        condition = dict(video_max_pixels=6291456, video_min_pixels=4096)
+        with tempfile.TemporaryDirectory() as name:
+            record_human_input_audit(name, audit, examples, rank=0, epoch=0,
+                target_update_step=1, microbatch_index=1, microbatch_in_update=1,
+                expected_human_condition=condition)
+            summary = json.loads((Path(name) / 'human-inputs-rank0.jsonl').read_text())['human_input']
+        self.assertEqual(summary['video_max_pixels'], 6291456)
+        self.assertEqual(summary['video_min_pixels'], 4096)
+        self.assertEqual(summary['examples'][0]['sampled_frames'], 3)
+        self.assertEqual(summary['video_resize_budget']['mode'], 'explicit')
+        self.assertEqual(summary['examples'][0]['video_grid_thw'], [2, 8, 8])
+        self.assertEqual(summary['examples'][0]['video_pixel_volume'], 50176)
+        self.assertEqual(summary['examples'][0]['budget_reference_pixels'], 37632)
+
+    def test_odd_temporal_padding_can_exceed_nominal_video_cap_but_reference_cannot(self):
+        audit, examples = self.pixel_audit(maximum=40000)
+        expected = dict(video_max_pixels=40000, video_min_pixels=4096)
+        summary = compact_human_input_audit(audit, examples, expected_human_condition=expected)
+        self.assertGreater(summary['examples'][0]['video_pixel_volume'], expected['video_max_pixels'])
+        self.assertLessEqual(summary['examples'][0]['budget_reference_pixels'], expected['video_max_pixels'])
+        audit['video_max_pixels'] = audit['video_resize_budget']['max_pixels'] = 37000
+        expected['video_max_pixels'] = 37000
+        with self.assertRaisesRegex(ValueError, 'exceeds its video resize budget'):
+            compact_human_input_audit(audit, examples, expected_human_condition=expected)
+
+    def test_configured_video_grid_and_pixel_statistics_cannot_be_missing_or_inconsistent(self):
+        expected = dict(video_max_pixels=6291456, video_min_pixels=4096)
+        for mutation in ('missing_grid', 'missing_volume', 'wrong_reference', 'default_mode', 'nested_mismatch'):
+            with self.subTest(mutation=mutation):
+                audit, examples = self.pixel_audit()
+                if mutation == 'missing_grid':
+                    audit['examples'][0].pop('video_grid_thw')
+                elif mutation == 'missing_volume':
+                    audit['examples'][0].pop('video_pixel_volume')
+                elif mutation == 'wrong_reference':
+                    audit['examples'][0]['budget_reference_pixels'] += 1
+                elif mutation == 'default_mode':
+                    audit['video_resize_budget']['mode'] = 'processor_default'
+                else:
+                    audit['video_resize_budget']['max_pixels'] = 25165824
+                with self.assertRaises(ValueError):
+                    compact_human_input_audit(audit, examples, expected_human_condition=expected)
+
+    def test_new_video_budget_cannot_use_missing_or_stale_worker_audit(self):
+        audit, examples = self.inputs()
+        expected = dict(video_max_pixels=6291456, video_min_pixels=4096)
+        # Missing pixel fields remain legal for an unconfigured historical run.
+        compact_human_input_audit(audit, examples)
+        for actual in ({}, dict(video_max_pixels=25165824, video_min_pixels=4096),
+                       dict(video_max_pixels=6291456),
+                       dict(video_max_pixels=6291456, video_min_pixels=8192)):
+            with self.subTest(actual=actual):
+                changed = dict(audit, **actual)
+                with self.assertRaisesRegex(ValueError, 'video budget'):
+                    compact_human_input_audit(changed, examples, expected_human_condition=expected)
 
     def test_missing_stale_identity_and_inconsistent_counts_are_rejected(self):
         audit, examples = self.inputs()

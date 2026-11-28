@@ -25,6 +25,24 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def human_video_pixel_budget(settings):
+    """Optional video-only resize bounds, persisted for identical inference."""
+    result = {}
+    for setting, field in (('human_video_max_pixels', 'video_max_pixels'),
+                           ('human_video_min_pixels', 'video_min_pixels')):
+        value = settings.get(setting)
+        if value is not None:
+            if type(value) is not int or value < 1:
+                raise ValueError(setting + ' must be a positive integer when configured')
+            result[field] = value
+    if result and len(result) != 2:
+        raise ValueError('human_video_min_pixels and human_video_max_pixels must be configured together')
+    if ('video_min_pixels' in result and 'video_max_pixels' in result
+            and result['video_min_pixels'] > result['video_max_pixels']):
+        raise ValueError('human_video_min_pixels must not exceed human_video_max_pixels')
+    return result
+
+
 def validate_settings(settings):
     """Reject accidental changes to the agreed first human-input experiment."""
     fixed = dict(human_mode='native_video', human_fps=12, action_horizon=50,
@@ -54,10 +72,17 @@ def validate_settings(settings):
         raise ValueError('New human experiment starts its schedule at step zero')
     if settings.get('human_max_frames') is not None:
         raise ValueError('Full 12 fps demonstrations must not be truncated with human_max_frames')
+    human_video_pixel_budget(settings)
     for key in ('human_max_input_tokens', 'batch_size', 'gradient_accumulation_steps',
                 'max_steps', 'save_every', 'expected_train_tasks'):
         if type(settings.get(key)) is not int or settings[key] < 1:
             raise ValueError(key + ' must be a positive integer')
+    fixed_accumulation = settings.get('fixed_gradient_accumulation_steps')
+    if fixed_accumulation is not None:
+        if type(fixed_accumulation) is not int or fixed_accumulation < 1:
+            raise ValueError('fixed_gradient_accumulation_steps must be a positive integer when configured')
+        if settings['gradient_accumulation_steps'] != fixed_accumulation:
+            raise ValueError('gradient_accumulation_steps must equal fixed_gradient_accumulation_steps')
     for key, default in (('human_cache_size', 2), ('warmup_steps', 100)):
         value = settings.get(key, default)
         if type(value) is not int or value < 0:
@@ -114,7 +139,7 @@ def experiment_paths(settings):
 def human_condition_config(settings):
     return dict(mode='native_video', fps=12,
                 max_input_tokens=settings['human_max_input_tokens'],
-                max_frames=None, sampling='full_video_12fps')
+                max_frames=None, sampling='full_video_12fps', **human_video_pixel_budget(settings))
 
 
 def check_source_config(config):
@@ -292,7 +317,7 @@ def _write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, allow_nan=False), encoding='utf-8')
 
 
-def compact_human_input_audit(audit, examples):
+def compact_human_input_audit(audit, examples, *, expected_human_condition=None):
     """Retain counts/identities, checking that the audit belongs to this batch.
 
     Frames, source paths, per-frame timestamps, and positional-token arrays stay
@@ -313,6 +338,32 @@ def compact_human_input_audit(audit, examples):
     padded_tokens = count(audit, 'padded_input_tokens', 1)
     if padded_tokens > budget:
         raise ValueError('Human input audit exceeds the configured input-token budget')
+    expected = expected_human_condition or {}
+    pixel_budget = {}
+    for key in ('video_max_pixels', 'video_min_pixels'):
+        wanted = expected.get(key)
+        actual = audit.get(key)
+        if wanted is not None and actual != wanted:
+            raise ValueError('Human input audit video budget differs from the saved model configuration: ' + key)
+        if actual is not None:
+            pixel_budget[key] = count(audit, key, 1)
+    if ('video_min_pixels' in pixel_budget and 'video_max_pixels' in pixel_budget
+            and pixel_budget['video_min_pixels'] > pixel_budget['video_max_pixels']):
+        raise ValueError('Human input audit minimum video pixels exceed maximum')
+    resize_budget = audit.get('video_resize_budget')
+    configured = any(expected.get(key) is not None for key in ('video_max_pixels', 'video_min_pixels'))
+    if resize_budget is not None:
+        if not isinstance(resize_budget, Mapping) or resize_budget.get('mode') not in ('explicit', 'processor_default'):
+            raise ValueError('Human input audit has an invalid video resize policy')
+        resize_budget = dict(resize_budget)
+        for key in ('min_pixels', 'max_pixels', 'patch_size', 'merge_size', 'temporal_patch_size'):
+            value = resize_budget.get(key)
+            resize_budget[key] = None if value is None else count(resize_budget, key, 1)
+        for field, flat in (('min_pixels', 'video_min_pixels'), ('max_pixels', 'video_max_pixels')):
+            if flat in pixel_budget and resize_budget[field] != pixel_budget[flat]:
+                raise ValueError('Human input audit flat/nested video budget differs: ' + flat)
+    if configured and (resize_budget is None or resize_budget['mode'] != 'explicit'):
+        raise ValueError('Configured video budget requires an explicit native resize audit')
     compact = []
     for row, example in zip(rows, examples):
         demo = example.get('human_demo')
@@ -348,17 +399,48 @@ def compact_human_input_audit(audit, examples):
             raise ValueError('Human input audit must preserve full-video 12 fps sampling')
         robot_tokens = row.get('robot_image_visual_tokens')
         entry['robot_image_visual_tokens'] = None if robot_tokens is None else count(row, 'robot_image_visual_tokens')
+        grid = row.get('video_grid_thw')
+        if grid is not None:
+            if len(grid) != 3:
+                raise ValueError('Human input audit video grid must contain T,H,W')
+            grid = [count({'dimension': value}, 'dimension', 1) for value in grid]
+            entry['video_grid_thw'] = grid
+        for key in ('video_pixel_volume', 'budget_reference_pixels'):
+            value = row.get(key)
+            entry[key] = None if value is None else count(row, key, 1)
+        if configured and (grid is None or any(entry[key] is None for key in ('video_pixel_volume', 'budget_reference_pixels'))):
+            raise ValueError('Configured video budget requires native grid and pixel counts')
+        if resize_budget is not None and grid is not None:
+            patch, temporal = resize_budget['patch_size'], resize_budget['temporal_patch_size']
+            if configured and (patch is None or temporal is None):
+                raise ValueError('Configured video budget requires native patch metadata')
+            if patch is not None and temporal is not None:
+                spatial_pixels = grid[1] * grid[2] * patch**2
+                volume = grid[0] * temporal * spatial_pixels
+                reference = min(entry['sampled_frames'], round(entry['sampled_frames'] / temporal) * temporal) * spatial_pixels
+                if (entry['video_pixel_volume'] is not None and entry['video_pixel_volume'] != volume
+                        or entry['budget_reference_pixels'] is not None and entry['budget_reference_pixels'] != reference):
+                    raise ValueError('Human input audit pixel counts disagree with its native grid')
+                maximum = resize_budget['max_pixels']
+                # Native temporal padding may put actual volume over this nominal
+                # resize cap; only the same conservative reference is bounded.
+                if maximum is not None and reference > maximum:
+                    raise ValueError('Human input audit native grid exceeds its video resize budget')
         compact.append(entry)
-    return dict(schema_version=1, batch_size=len(compact), max_input_tokens=budget,
-                padded_input_tokens=padded_tokens, examples=compact)
+    result = dict(schema_version=1, batch_size=len(compact), max_input_tokens=budget,
+                  padded_input_tokens=padded_tokens, examples=compact, **pixel_budget)
+    if resize_budget is not None:
+        result['video_resize_budget'] = resize_budget
+    return result
 
 
 def record_human_input_audit(output, audit, examples, *, rank, epoch, target_update_step,
-                            microbatch_index, microbatch_in_update):
+                            microbatch_index, microbatch_in_update, expected_human_condition=None):
     """One append per completed forward, before backward or optimizer mutation."""
     row = dict(rank=int(rank), epoch=int(epoch), target_update_step=int(target_update_step),
                microbatch_index=int(microbatch_index), microbatch_in_update=int(microbatch_in_update),
-               human_input=compact_human_input_audit(audit, examples))
+               human_input=compact_human_input_audit(audit, examples,
+                   expected_human_condition=expected_human_condition))
     with (Path(output) / f'human-inputs-rank{rank}.jsonl').open('a', encoding='utf-8') as handle:
         handle.write(json.dumps(row, allow_nan=False) + '\n')
     return row
@@ -514,7 +596,8 @@ def train(settings, cached, lengths, store, preflight):
                 record_human_input_audit(output,
                     getattr(unwrapped.qwen_vl_interface, 'last_human_input_audit', None), examples,
                     rank=accelerator.process_index, epoch=epoch, target_update_step=step+1,
-                    microbatch_index=microbatch_index, microbatch_in_update=micro_count+1)
+                    microbatch_index=microbatch_index, microbatch_in_update=micro_count+1,
+                    expected_human_condition=human_config)
                 loss = losses['action_loss'] + losses['wm_loss']
                 if not torch.isfinite(loss):
                     raise FloatingPointError('Nonfinite training loss')

@@ -197,7 +197,10 @@ class VLA_JEPA(baseframework):
                 replacements["{e_actions}"] = self.embodied_replace_prompt
             prompt_data = self.config.datasets.vla_data if actions is not None else self.config.datasets.video_data
             validate_prebuilt_human_inputs(prebuilt_qwen_inputs, human_input_audit, examples,
-                prompt_replace_dict=replacements, prompt_template=prompt_data.get("CoT_prompt", ""))
+                prompt_replace_dict=replacements, prompt_template=prompt_data.get("CoT_prompt", ""),
+                video_min_pixels=self.config.framework.get('human_condition', {}).get('video_min_pixels'),
+                video_max_pixels=self.config.framework.get('human_condition', {}).get('video_max_pixels'),
+                video_processor=self.qwen_vl_interface.processor.video_processor)
             expected_tokens = {'action': self.action_token_ids, 'embodied': self.embodied_action_token_id}
             if human_input_audit.get('worker_special_token_ids') != expected_tokens:
                 raise ValueError('Worker tokenizer action/embodied token IDs differ from the loaded model')

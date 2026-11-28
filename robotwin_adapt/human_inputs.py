@@ -96,8 +96,62 @@ def _array(value):
     return np.asarray(value)
 
 
+def video_pixel_limits(video_min_pixels=None, video_max_pixels=None):
+    """An absent pair keeps the native processor defaults unchanged."""
+    if video_min_pixels is None and video_max_pixels is None:
+        return None
+    if any(type(value) is not int or value <= 0 for value in (video_min_pixels, video_max_pixels)):
+        raise ValueError('Explicit human video_min_pixels/video_max_pixels must both be positive integers')
+    if video_min_pixels > video_max_pixels:
+        raise ValueError('Human video_min_pixels must not exceed video_max_pixels')
+    return dict(min_pixels=video_min_pixels, max_pixels=video_max_pixels)
+
+
+def resolve_video_resize_budget(video_processor, *, video_min_pixels=None, video_max_pixels=None):
+    """Describe the effective video-only native resize policy, without mutation."""
+    explicit = video_pixel_limits(video_min_pixels, video_max_pixels)
+    size = getattr(video_processor, 'size', None)
+    def field(name):
+        value = size.get(name) if isinstance(size, Mapping) else getattr(size, name, None)
+        return int(value) if value is not None else None
+    def attribute(name):
+        value = getattr(video_processor, name, None)
+        return int(value) if value is not None else None
+    return dict(mode='explicit' if explicit is not None else 'processor_default',
+        min_pixels=explicit['min_pixels'] if explicit else field('shortest_edge'),
+        max_pixels=explicit['max_pixels'] if explicit else field('longest_edge'),
+        patch_size=attribute('patch_size'), merge_size=attribute('merge_size'),
+        temporal_patch_size=attribute('temporal_patch_size'))
+
+
+def video_grid_pixel_budget(grid, sampled_frames, budget):
+    """Check a native grid against its clip pixel cap, allowing temporal padding.
+
+    Qwen 4.57 smart_resize uses round(T/temporal)*temporal while its patchifier
+    pads odd T upward afterwards. The lower of T and the resize reference is a
+    conservative cap check that cannot reject native temporal-rounding output.
+    It still rejects an old roughly-12k-token grid under the new quarter cap.
+    """
+    patch = budget.get('patch_size')
+    temporal = budget.get('temporal_patch_size')
+    if patch is None or temporal is None:
+        if budget.get('mode') == 'explicit':
+            raise ValueError('Explicit human video budget needs the native patch/temporal configuration')
+        return dict(video_pixel_volume=None, budget_reference_pixels=None)
+    if patch < 1 or temporal < 1:
+        raise ValueError('Invalid native human video patch configuration')
+    rounded_frames = round(sampled_frames / temporal) * temporal
+    spatial_pixels = int(grid[1]) * int(grid[2]) * patch**2
+    reference_pixels = min(sampled_frames, rounded_frames) * spatial_pixels
+    maximum = budget.get('max_pixels')
+    if maximum is not None and reference_pixels > maximum:
+        raise ValueError('Human video grid exceeds its effective video_max_pixels budget')
+    return dict(video_pixel_volume=int(grid[0]) * temporal * spatial_pixels,
+                budget_reference_pixels=reference_pixels)
+
+
 def process_human_inputs(processor, messages, images, human_demos, *, max_input_tokens=32768,
-                         metadata_factory=None):
+                         metadata_factory=None, video_min_pixels=None, video_max_pixels=None):
     """Render native messages, process RGB once, and return inputs plus audit.
 
     ``metadata_factory`` permits CPU unit tests without importing Transformers.
@@ -116,6 +170,9 @@ def process_human_inputs(processor, messages, images, human_demos, *, max_input_
     merge_size = int(video_processor.merge_size)
     if temporal_patch != 2 or merge_size != 2:
         raise ValueError("Human video time validation currently requires Qwen temporal_patch_size=merge_size=2")
+    pixel_limits = video_pixel_limits(video_min_pixels, video_max_pixels)
+    resize_budget = resolve_video_resize_budget(video_processor,
+        video_min_pixels=video_min_pixels, video_max_pixels=video_max_pixels)
     if metadata_factory is None:
         from transformers.video_utils import VideoMetadata
         metadata_factory = VideoMetadata
@@ -130,9 +187,22 @@ def process_human_inputs(processor, messages, images, human_demos, *, max_input_
                                  frames_indices=list(d["frame_indices"])) for d in demos]
     text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     flat_images = [image for example in images for image in example]
+    if pixel_limits is None:
+        processor_kwargs = dict(video_metadata=metadata, do_sample_frames=False,
+                                padding=True, truncation=False, return_tensors='pt')
+    else:
+        # Transformers 4.57 ignores flat modality keys once that modality has
+        # a structured kwargs dictionary. Keep the complete video/text/common
+        # controls structured, rather than mixing a nested size with flat
+        # metadata or sampling flags and silently reverting to 2 FPS.
+        processor_kwargs = dict(
+            videos_kwargs=dict(size={'shortest_edge': pixel_limits['min_pixels'],
+                                     'longest_edge': pixel_limits['max_pixels']},
+                               video_metadata=metadata, do_sample_frames=False),
+            text_kwargs=dict(padding=True, truncation=False),
+            common_kwargs=dict(return_tensors='pt'))
     inputs = processor(text=text, images=flat_images or None,
-                       videos=[np.array(d["frames"], copy=True) for d in demos], video_metadata=metadata,
-                       do_sample_frames=False, padding=True, truncation=False, return_tensors="pt")
+                       videos=[np.array(d["frames"], copy=True) for d in demos], **processor_kwargs)
     # A future processor must not accidentally send Python metadata to the model.
     returned_metadata = inputs.pop("video_metadata", None)
     if returned_metadata is not None:
@@ -181,6 +251,7 @@ def process_human_inputs(processor, messages, images, human_demos, *, max_input_
             raise ValueError("Human video placeholder token count does not match the visual grid")
         pair_indices = np.asarray(valid_padded_indices, dtype=np.float64).reshape(-1, temporal_patch)
         time_tokens = ((pair_indices[:, 0] + pair_indices[:, -1]) / (2 * demo["source_fps"])).tolist()
+        pixels = video_grid_pixel_budget(grid, frame_count, resize_budget)
         audits.append(dict(human_id=str(demo.get("human_id", "")),
                            video_path=str(demo.get("video_path", "")),
                            source_fps=demo["source_fps"], sampling_fps=demo["sampling_fps"],
@@ -191,11 +262,15 @@ def process_human_inputs(processor, messages, images, human_demos, *, max_input_
                            frame_indices=demo["frame_indices"], timestamps=demo["timestamps"],
                            qwen_time_token_seconds=time_tokens,
                            video_grid_thw=grid.astype(int).tolist(),
+                           **pixels,
                            input_tokens=int(np.count_nonzero(_array(inputs["attention_mask"])[index]))
                            if "attention_mask" in inputs else int(ids.shape[1]),
                            video_visual_tokens=visual_tokens,
                            robot_image_visual_tokens=int(np.count_nonzero(ids[index] == image_token))
                            if image_token is not None else None))
     return inputs, {"schema_version": 1, "examples": audits,
+                    "video_resize_budget": resize_budget,
+                    "video_max_pixels": resize_budget['max_pixels'],
+                    "video_min_pixels": resize_budget['min_pixels'],
                     "max_input_tokens": int(max_input_tokens), "padded_input_tokens": int(ids.shape[1]),
                     "total_video_visual_tokens": sum(d["video_visual_tokens"] for d in audits)}

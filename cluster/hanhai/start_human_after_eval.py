@@ -18,7 +18,7 @@ import time
 import traceback
 
 ROOT = Path('/home/dengjjgroup/zhuangxy/vlajepa_context_scaling')
-EXPERIMENT = ROOT / 'experiments/20261128_k50h32_human_condition/optimized_20261128/phase2_decoder_profile'
+EXPERIMENT = ROOT / 'experiments/20261128_k50h32_human_condition/quarter_budget_acc10_20261128'
 CODE = EXPERIMENT / 'code'
 EVALUATION = ROOT / 'robotwin_eval/20261128_h50k32_step60000_full50'
 CONFIG = CODE / 'configs/human_native_12fps_formal.yaml'
@@ -159,6 +159,13 @@ def verify_binding(code=CODE, config=CONFIG, binding_path=BINDING):
     require(settings.get('human_mode') == 'native_video' and settings.get('human_fps') == 12,
             'Formal training human input recipe changed')
     require(settings.get('expected_world_size') == 8, 'Formal training requires eight ranks')
+    require(settings.get('gradient_accumulation_steps') == settings.get('fixed_gradient_accumulation_steps') == 10,
+            'Quarter-budget training must retain TEN accumulation microbatches')
+    require(settings.get('batch_size') == 1 and settings.get('expected_effective_batch') == 80,
+            'Quarter-budget training requires batch1 per rank and effective batch80')
+    require(settings.get('human_video_max_pixels') == 6291456 and settings.get('human_video_min_pixels') == 4096,
+            'Formal human video must use the explicit quarter pixel budget')
+    require(settings.get('num_workers') in (4, 8), 'Formal workers must be the measured 4 or 8 per rank')
     require(type(settings.get('max_steps')) is int and settings['max_steps'] > 0,
             'Formal training endpoint must be an explicit positive update count')
     output = Path(settings['output']).resolve()
@@ -316,7 +323,7 @@ def training_command():
     # srun launches one torchrun parent with all eight GPUs from the existing allocation.
     return ['srun', '--jobid=' + JOB, '--overlap', '--exact', '--nodes=1', '--ntasks=1',
         '--cpus-per-task=64', '--cpu-bind=none', '--gres=gpu:a100:8', '--nodelist=' + NODE,
-        '--job-name=human-native12-balanced-p2', '/usr/bin/env', 'CUDA_VISIBLE_DEVICES=' + ','.join(UUIDS),
+        '--job-name=human-quarter-acc10', '/usr/bin/env', 'CUDA_VISIBLE_DEVICES=' + ','.join(UUIDS),
         'OMP_NUM_THREADS=2', 'MKL_NUM_THREADS=2', 'OPENBLAS_NUM_THREADS=2',
         'TOKENIZERS_PARALLELISM=false', 'PYTHONDONTWRITEBYTECODE=1', 'HF_HUB_OFFLINE=1',
         'TRANSFORMERS_OFFLINE=1', 'PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True',
