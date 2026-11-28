@@ -19,8 +19,11 @@ def write(path, value):
     path.write_text(json.dumps(value), encoding='utf-8')
 
 
-def complete_evaluation(root):
+def complete_evaluation(root, *, with_pinned_scenes=False):
     groups = dict(seen=[f'seen_task_{i}' for i in range(43)], unseen=[f'unseen_task_{i}' for i in range(7)])
+    if with_pinned_scenes:
+        groups['seen'][0] = 'place_fan'
+        groups['unseen'][0] = 'move_stapler_pad'
     write(root / 'task_split.json', dict(tasks=groups))
     write(root / 'protocol.json', dict(equivalent_step=60000, checkpoint_sha256=gate.CHECKPOINT_SHA,
                                      predicted_horizon=50, execute_steps=32))
@@ -33,6 +36,10 @@ def complete_evaluation(root):
             folder = root / 'tasks' / group / task
             bank_path = folder / 'seed_bank.json'
             seeds = list(range(10))
+            if with_pinned_scenes and task == 'place_fan':
+                seeds = list(range(900000, 900010))
+            if with_pinned_scenes and task == 'move_stapler_pad':
+                seeds = list(range(100000, 100010))
             instructions = {str(seed): f'Original instruction {task} {seed}' for seed in seeds}
             write(bank_path, dict(accepted_seeds={'0': {task: seeds}}, instructions={'0': {task: instructions}}))
             digest = gate.sha256(bank_path)
@@ -44,6 +51,15 @@ def complete_evaluation(root):
                     checkpoint_sha256=gate.CHECKPOINT_SHA, seed_bank_sha256=digest,
                     instruction=instructions[str(seed)], predicted_horizon=50, execute_steps=32,
                     renderer_mode='rt', diagnostic_only=False, success=bool(seed % 2)))
+
+
+def finished_with_two_gaps(root):
+    complete_evaluation(root, with_pinned_scenes=True)
+    for row in gate.PINNED_MISSING_SCENES:
+        (root / 'tasks' / row['group'] / row['task'] / 'records' / f"{row['episode_seed']}.json").unlink()
+    write(root / 'completion.json', dict(state='INCOMPLETE', expected_records=500, completed_records=498))
+    write(root / 'audit/after_training_state.json', dict(state='INCOMPLETE', controller_returncode=0,
+          checkpoint_sha256=gate.CHECKPOINT_SHA, expected_video_tasks=50, missing_task_videos=[]))
 
 
 class EvaluationGateTests(unittest.TestCase):
@@ -70,6 +86,37 @@ class EvaluationGateTests(unittest.TestCase):
             complete_evaluation(root)
             self.assertTrue(gate.evaluation_ready(root)[0])
             self.assertEqual(gate.verify_records(root)['valid_records'], 500)
+
+    def test_user_authorized_two_gaps_preserve_498_records_and_report_missing_tuples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            finished_with_two_gaps(root)
+            before = {str(path): gate.sha256(path) for path in root.rglob('*.json')}
+            self.assertTrue(gate.evaluation_ready(root, policy=gate.GAP_POLICY)[0])
+            report = gate.verify_records(root, policy=gate.GAP_POLICY,
+                                         allowed_missing_scenes=gate.PINNED_MISSING_SCENES)
+            self.assertEqual(report['valid_records'], 498)
+            self.assertEqual(report['expected_records'], 500)
+            self.assertFalse(report['formal_full_suite_score_available'])
+            self.assertEqual(report['missing_scenes'], gate.canonical_scenes(gate.PINNED_MISSING_SCENES))
+            self.assertEqual(before, {str(path): gate.sha256(path) for path in root.rglob('*.json')})
+            supervisor = gate.read(root / 'audit/after_training_state.json')
+            write(root / 'audit/after_training_state.json', dict(supervisor, controller_returncode=1))
+            with self.assertRaisesRegex(gate.GateBlocked, 'exit cleanly'):
+                gate.evaluation_ready(root, policy=gate.GAP_POLICY)
+
+    def test_gap_policy_does_not_allow_an_extra_missing_or_a_corrupt_record(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            finished_with_two_gaps(root)
+            path = root / 'tasks/seen/seen_task_1/records/0.json'
+            original = gate.read(path)
+            write(path, dict(original, success='failure'))
+            with self.assertRaisesRegex(gate.GateBlocked, 'Invalid formal evaluation record'):
+                gate.verify_records(root, policy=gate.GAP_POLICY, allowed_missing_scenes=gate.PINNED_MISSING_SCENES)
+            path.unlink()
+            with self.assertRaisesRegex(gate.GateBlocked, 'Actual missing scenes differ'):
+                gate.verify_records(root, policy=gate.GAP_POLICY, allowed_missing_scenes=gate.PINNED_MISSING_SCENES)
 
     def test_record_hash_instruction_and_duplicate_scene_mismatches_fail(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -144,13 +191,25 @@ class BindingAndResourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(gate.GateBlocked, 'configuration SHA256 changed'):
                     gate.verify_binding(code, config, binding)
                 original['config_sha256'] = gate.sha256(config)
-                write(binding, dict(original, completion_policy='finished_with_infrastructure_gaps'))
-                with self.assertRaisesRegex(gate.GateBlocked, 'only permits complete'):
+                write(binding, dict(original, completion_policy='allow_anything'))
+                with self.assertRaisesRegex(gate.GateBlocked, 'Unknown evaluation completion policy'):
                     gate.verify_binding(code, config, binding)
                 original['code_files']['../outside.py'] = '0'*64
                 write(binding, original)
                 with self.assertRaisesRegex(gate.GateBlocked, 'relative'):
                     gate.verify_binding(code, config, binding)
+
+    def test_gap_binding_requires_new_user_authorization_and_exact_pinned_tuples(self):
+        value = dict(completion_policy=gate.GAP_POLICY,
+                     allowed_missing_scenes=gate.PINNED_MISSING_SCENES)
+        with self.assertRaisesRegex(gate.GateBlocked, 'explicit new user authorization'):
+            gate.completion_policy(value)
+        value['user_authorized_infrastructure_gaps'] = True
+        self.assertEqual(gate.completion_policy(value)['completion_policy'], gate.GAP_POLICY)
+        value['allowed_missing_scenes'] = [dict(row) for row in gate.PINNED_MISSING_SCENES]
+        value['allowed_missing_scenes'][0]['episode_seed'] = 900008
+        with self.assertRaisesRegex(gate.GateBlocked, 'two specifically authorized'):
+            gate.completion_policy(value)
 
     def test_existing_output_prevents_another_start(self):
         with tempfile.TemporaryDirectory() as temporary:

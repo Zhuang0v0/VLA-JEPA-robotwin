@@ -1,4 +1,4 @@
-# Formal human-demo adaptation; start only after the fixed 60000-step evaluation.
+# Formal human-demo adaptation; explicitly authorized after the evaluation ended.
 # 15000 NEW updates from the robot-only 60000-step model; fresh optimizer/RNG.
 seed: 42
 manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json
@@ -41,7 +41,9 @@ max_grad_norm: 1.0
 warmup_steps: 1000
 max_steps: 15000
 save_every: 1000
-keep_recent_checkpoints: 2
-checkpoint_milestone_every: 5000
-validation_manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/validation_manifest.json
-validation_every: 500
+# Keep only the latest published weights; no intermediate milestone retention.
+keep_recent_checkpoints: 1
+checkpoint_milestone_every: 15000
+# User explicitly disabled all training-time evaluation, including step zero.
+validation_manifest: null
+validation_every: 0

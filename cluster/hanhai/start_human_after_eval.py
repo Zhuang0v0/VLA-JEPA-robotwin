@@ -36,6 +36,11 @@ REQUIRED_CODE = {'cluster/hanhai/start_human_after_eval.py', 'robotwin_adapt/hum
     'robotwin_adapt/human_demo.py', 'robotwin_adapt/human_inputs.py', 'robotwin_adapt/human_eval.py',
     'robotwin_adapt/data.py', 'robotwin_adapt/runtime.py', 'robotwin_adapt/policy.py',
     'starVLA/model/framework/VLA_JEPA.py', 'starVLA/model/modules/vlm/QWen3.py'}
+GAP_POLICY = 'finished_with_infrastructure_gaps'
+PINNED_MISSING_SCENES = [
+    dict(group='seen', task='place_fan', seed=0, episode_seed=900007),
+    dict(group='unseen', task='move_stapler_pad', seed=0, episode_seed=100008),
+]
 
 
 class GateBlocked(RuntimeError):
@@ -101,11 +106,38 @@ def check_stop(experiment=EXPERIMENT, evaluation=EVALUATION):
         raise GateStopped('Explicit pause/stop marker: ' + ', '.join(found))
 
 
+def canonical_scenes(scenes):
+    require(isinstance(scenes, list), 'Missing scenes must be an explicit list')
+    for row in scenes:
+        require(isinstance(row, dict) and set(row) == {'group', 'task', 'seed', 'episode_seed'}
+                and row['group'] in {'seen', 'unseen'} and isinstance(row['task'], str)
+                and type(row['seed']) is int and row['seed'] == 0
+                and type(row['episode_seed']) is int and row['episode_seed'] >= 0,
+                'Invalid missing-scene tuple')
+    values = sorted((r['group'], r['task'], r['seed'], r['episode_seed']) for r in scenes)
+    require(len(values) == len(set(values)), 'Duplicate missing-scene authorization')
+    return [dict(group=g, task=t, seed=s, episode_seed=e) for g, t, s, e in values]
+
+
+def completion_policy(value):
+    policy = value.get('completion_policy', 'full_500')
+    require(policy in {'full_500', GAP_POLICY}, 'Unknown evaluation completion policy')
+    allowed = canonical_scenes(value.get('allowed_missing_scenes', []))
+    if policy == GAP_POLICY:
+        require(value.get('user_authorized_infrastructure_gaps') is True,
+                'Starting after infrastructure gaps requires the explicit new user authorization')
+        require(allowed == canonical_scenes(PINNED_MISSING_SCENES),
+                'Only the two specifically authorized infrastructure gaps may be accepted')
+    else:
+        require(not allowed, 'The full-500 policy cannot authorize missing scenes')
+    return dict(completion_policy=policy, allowed_missing_scenes=allowed,
+                user_authorized_infrastructure_gaps=value.get('user_authorized_infrastructure_gaps') is True)
+
+
 def verify_binding(code=CODE, config=CONFIG, binding_path=BINDING):
     value = read(binding_path)
     require(value.get('schema') == 'human_formal_launch_v1', 'Unknown formal launch binding schema')
-    require(value.get('completion_policy', 'full_500') == 'full_500',
-            'This reviewed gate only permits complete 500-scene evaluation')
+    policy = completion_policy(value)
     require(value.get('config_sha256') == sha256(config), 'Formal configuration SHA256 changed')
     files = value.get('code_files')
     require(isinstance(files, dict) and REQUIRED_CODE <= set(files), 'Required code hashes are missing')
@@ -132,29 +164,44 @@ def verify_binding(code=CODE, config=CONFIG, binding_path=BINDING):
     require(not output.exists(), 'Training output already exists; no restart or duplicate launch')
     return dict(binding_sha256=sha256(binding_path), config_sha256=sha256(config),
                 code_files=len(files), output=str(output), git_commit=value.get('git_commit'),
-                expected_new_run_steps=settings['max_steps'])
+                expected_new_run_steps=settings['max_steps'], **policy)
 
 
-def evaluation_ready(evaluation=EVALUATION):
+def evaluation_ready(evaluation=EVALUATION, *, policy='full_500'):
+    require(policy in {'full_500', GAP_POLICY}, 'Unknown evaluation completion policy')
     supervisor_path = evaluation / 'audit/after_training_state.json'
     completion_path = evaluation / 'completion.json'
     supervisor = read(supervisor_path) if supervisor_path.is_file() else {}
     completion = read(completion_path) if completion_path.is_file() else {}
-    terminal_failures = {'FAILED', 'BLOCKED', 'PAUSED', 'INCOMPLETE', 'CANCELLED_BY_EVALUATION_PAUSE'}
+    terminal_failures = {'FAILED', 'BLOCKED', 'PAUSED', 'CANCELLED_BY_EVALUATION_PAUSE'}
+    if policy == 'full_500':
+        terminal_failures.add('INCOMPLETE')
     require(supervisor.get('state') not in terminal_failures,
             'Evaluation did not complete successfully: ' + str(supervisor.get('state')))
-    if supervisor.get('state') != 'COMPLETE':
+    finished_states = {'COMPLETE', 'INCOMPLETE'} if policy == GAP_POLICY else {'COMPLETE'}
+    if supervisor.get('state') not in finished_states:
         return False, dict(supervisor_state=supervisor.get('state'),
                           completed_records=completion.get('completed_records'))
     require(supervisor.get('checkpoint_sha256') == CHECKPOINT_SHA, 'Supervisor checkpoint differs')
     require(supervisor.get('expected_video_tasks') == 50 and supervisor.get('missing_task_videos') == [],
             'Evaluation supervisor has incomplete task-video coverage')
-    require(completion.get('state') == 'COMPLETE' and completion.get('expected_records') == 500
-            and completion.get('completed_records') == 500, 'Evaluation is not the complete 500-scene run')
-    return True, dict(supervisor_state='COMPLETE', completed_records=500)
+    if policy == GAP_POLICY:
+        require(supervisor.get('controller_returncode') == 0, 'Evaluation controller did not exit cleanly')
+    expected_count = 500 if supervisor['state'] == 'COMPLETE' else 498
+    require(completion.get('state') == supervisor['state'] and completion.get('expected_records') == 500
+            and completion.get('completed_records') == expected_count,
+            'Evaluation completion count does not match the authorized terminal boundary')
+    return True, dict(supervisor_state=supervisor['state'], completed_records=expected_count,
+                      formal_full_suite_score_available=expected_count == 500)
 
 
-def verify_records(evaluation=EVALUATION):
+def verify_records(evaluation=EVALUATION, *, policy='full_500', allowed_missing_scenes=None):
+    require(policy in {'full_500', GAP_POLICY}, 'Unknown evaluation completion policy')
+    allowed = canonical_scenes(allowed_missing_scenes or [])
+    if policy == GAP_POLICY:
+        require(allowed == canonical_scenes(PINNED_MISSING_SCENES), 'Infrastructure gaps differ from the fixed authorization')
+    else:
+        require(not allowed, 'The full-500 policy cannot authorize missing scenes')
     config = read(evaluation / 'protocol.json')
     require(config.get('equivalent_step') == 60000 and config.get('checkpoint_sha256') == CHECKPOINT_SHA,
             'Evaluation protocol is not the reviewed 60000-step baseline')
@@ -168,6 +215,7 @@ def verify_records(evaluation=EVALUATION):
             'Duplicate or invalid evaluation task')
     input_digest = sha256(evaluation / 'inputs.binding.json')
     expected_records = set()
+    missing_scenes = []
     bank_count = 0
     for group, selected in groups.items():
         for task in selected:
@@ -190,6 +238,10 @@ def verify_records(evaluation=EVALUATION):
             bank_count += 1
             for seed in seeds:
                 path = folder / 'records' / f'{seed}.json'
+                expected_records.add(path)
+                if not path.is_file() and policy == GAP_POLICY:
+                    missing_scenes.append(dict(group=group, task=task, seed=0, episode_seed=seed))
+                    continue
                 row = read(path)
                 require(row.get('task') == task and row.get('seed') == 0 and row.get('episode_seed') == seed
                         and row.get('checkpoint_sha256') == CHECKPOINT_SHA
@@ -199,12 +251,23 @@ def verify_records(evaluation=EVALUATION):
                         and row.get('predicted_horizon') == 50 and row.get('execute_steps') == 32
                         and row.get('renderer_mode') == 'rt' and row.get('diagnostic_only') is False
                         and type(row.get('success')) is bool, 'Invalid formal evaluation record: ' + str(path))
-                expected_records.add(path)
     actual = set(evaluation.glob('tasks/*/*/records/*.json'))
-    require(len(expected_records) == 500 and actual == expected_records, 'Missing or extra formal scene records')
+    require(len(expected_records) == 500 and actual <= expected_records, 'Missing or extra formal scene records')
+    missing_scenes = canonical_scenes(missing_scenes)
+    if policy == 'full_500':
+        require(actual == expected_records, 'Missing or extra formal scene records')
+    else:
+        require(missing_scenes in ([], allowed), 'Actual missing scenes differ from the two authorized infrastructure gaps')
+        require(len(actual) + len(missing_scenes) == 500, 'Record count differs from the authorized missing tuples')
+    completion = read(evaluation / 'completion.json')
+    require(completion.get('completed_records') == len(actual), 'Completion claim differs from actual valid records')
     require(len(list(evaluation.glob('tasks/*/*/seed_bank.json'))) == bank_count == 50,
             'Extra or missing fixed scene bank')
-    return dict(valid_records=500, valid_tasks=50, checkpoint_sha256=CHECKPOINT_SHA,
+    record_manifest = [(str(path.relative_to(evaluation)), sha256(path)) for path in sorted(actual)]
+    record_digest = hashlib.sha256(json.dumps(record_manifest, separators=(',', ':')).encode()).hexdigest()
+    return dict(valid_records=len(actual), expected_records=500, valid_tasks=50,
+                missing_scenes=missing_scenes, formal_full_suite_score_available=not missing_scenes,
+                records_manifest_sha256=record_digest, checkpoint_sha256=CHECKPOINT_SHA,
                 completion_sha256=sha256(evaluation / 'completion.json'),
                 supervisor_sha256=sha256(evaluation / 'audit/after_training_state.json'))
 
@@ -304,7 +367,7 @@ def run(check_only=False, wait_seconds=86400, poll_seconds=60):
         while True:
             check_stop()
             allocation_ready()
-            ready, evidence = evaluation_ready()
+            ready, evidence = evaluation_ready(policy=binding.get('completion_policy', 'full_500'))
             if ready:
                 idle, busy = steps_idle()
             else:
@@ -314,9 +377,14 @@ def run(check_only=False, wait_seconds=86400, poll_seconds=60):
                     # Evaluation controller/recovery both use this lock. Never signal them.
                     with exclusive_lock(EVALUATION / 'controller.lock'):
                         check_stop()
-                        require(evaluation_ready()[0], 'Evaluation completion changed while acquiring lock')
-                        records = verify_records()
-                        binding = verify_binding()
+                        refreshed = verify_binding()
+                        require(refreshed.get('binding_sha256') == binding.get('binding_sha256'),
+                                'Launch binding changed while the gate was waiting')
+                        binding = refreshed
+                        require(evaluation_ready(policy=binding.get('completion_policy', 'full_500'))[0],
+                                'Evaluation completion changed while acquiring lock')
+                        records = verify_records(policy=binding.get('completion_policy', 'full_500'),
+                            allowed_missing_scenes=binding.get('allowed_missing_scenes', []))
                         allocation_ready()
                         require(steps_idle()[0], 'A step started while checking the launch boundary')
                         probe = gpu_idle_probe()

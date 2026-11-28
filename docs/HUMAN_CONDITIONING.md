@@ -138,9 +138,9 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 
 ## 正式训练配置与评测结束门控
 
-正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。保存每1000步、保留最近2份及每5000步里程碑，仍为 model-only。
+正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
 
-第0步、每500步和末步使用同训练任务的43条留出轨迹、原基线129固定锚点测量 action loss/WM loss/物理动作误差；采用训练统计量和配对人类视频，不使用七个未见任务。固定验证恢复训练 RNG 与模块模式。正式阶段不是与原60000步模型等训练预算的消融结果。
+按用户最新指令，`validation_manifest: null`、`validation_every: 0` 完全关闭训练期验证，包括第0步、周期和末步。代码中的固定验证能力仍可供未来独立实验启用，当前正式训练不调用它。训练 loss 仍正常记录，它是训练批次的优化指标。正式阶段不是与原60000步模型等训练预算的消融结果。
 
 固定启动器 `cluster/hanhai/start_human_after_eval.py` 仅复用 `1355803/gnode05`，只运行上述正式配置；没有任意命令入口或新 GPU 申请。`audit/formal_launch_binding.json` 必须绑定配置SHA与必须代码文件SHA，双锁和一次性claim防重复启动。当前默认要求60000步评测supervisor COMPLETE、500条原始场景记录完整、50个任务视频覆盖；并检查Slurm步骤和GPU UUID/空闲状态。
 
@@ -152,4 +152,4 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 
 返回0表示具备启动条件，2表示等待中，1及结构化BLOCKED/FAILED表示仍有明确阻塞。只有真实 `metrics.jsonl` 出现首次更新后，状态才从TRAINING_LAUNCHING改为TRAINING_RUNNING。
 
-2026-11-28 16:10现场评测已退出，但有两条基础设施缺失、终态498/500 INCOMPLETE，因此当前完整500条门控不会放行。未将缺失场景计作策略失败，也没有修改已有评测记录；启动条件待用户明确后处理。
+2026-11-28评测以498/500 INCOMPLETE结束后，用户明确授权“直接开始训练，每1000步保存最新的权重，不要在训练时评测”。部署绑定使用 `completion_policy: finished_with_infrastructure_gaps`、显式授权标记和两个固定缺口 `seen/place_fan/900007`、`unseen/move_stapler_pad/100008`。该路径验证现有498条记录，要求评测已退出及GPU空闲，不修改评测记录、不伪造500条完整结果。默认full_500路径仍保留。
