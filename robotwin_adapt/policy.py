@@ -21,12 +21,32 @@ def observation_images(observation):
 
 class RobotwinPolicy:
     """Returns absolute xyz+xyzw+gripper targets. No future robot inputs."""
-    def __init__(self, run, checkpoint, device='cuda:0'):
+    def __init__(self, run, checkpoint, device='cuda:0', human_demo=None):
         torch.cuda.set_device(torch.device(device))
         self.statistics = json.loads((Path(run) / 'statistics.json').read_text())
         self.model = build_model(read_saved_config(run)).to(device)
         self.model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True), strict=True)
         self.model.eval()
+        self.human_demo = None
+        if human_demo is not None:
+            self.set_demo(human_demo)
+
+    def set_demo(self, video_path=None, *, demo=None, human_id=None):
+        """Bind a completed human demonstration; replace it explicitly between goals."""
+        mode = self.model.config.framework.get('human_condition', {}).get('mode', 'none')
+        if mode != 'native_video':
+            raise ValueError('This saved model is not configured for human-video conditions')
+        if (video_path is None) == (demo is None):
+            raise ValueError('Supply exactly one human video path or decoded demonstration')
+        if demo is None:
+            from .human_demo import read_video
+            demo = read_video(video_path, human_id=human_id, fps=12)
+        self.human_demo = demo
+        return demo['human_id']
+
+    def clear_demo(self):
+        """Discard the old task's demonstration; prediction then requires a new one."""
+        self.human_demo = None
 
     @torch.inference_mode()
     def predict(self, observation, instruction, execute_steps=1):
@@ -35,8 +55,14 @@ class RobotwinPolicy:
             raise ValueError('execute_steps must be within action horizon')
         anchor = observation_state(observation)
         state = normalize(anchor[None, None], self.statistics['state'])
+        mode = self.model.config.framework.get('human_condition', {}).get('mode', 'none')
+        human_inputs = {}
+        if mode == 'native_video':
+            if self.human_demo is None:
+                raise RuntimeError('Bind a human demonstration with set_demo before predicting this task')
+            human_inputs['human_demos'] = [self.human_demo]
         result = self.model.predict_action(batch_images=[observation_images(observation)],
-            instructions=[instruction], state=state)['normalized_actions'][0]
+            instructions=[instruction], state=state, **human_inputs)['normalized_actions'][0]
         relative = denormalize(result[:execute_steps], self.statistics['action'])
         return decode_relative(relative, anchor)
 

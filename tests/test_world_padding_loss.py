@@ -61,7 +61,10 @@ class WorldPaddingLossTests(unittest.TestCase):
                 world_prediction_loss(prediction, torch.zeros_like(prediction), invalid)
 
     def test_actual_framework_zeros_short_video_loss_but_supervises_all_fifty_hold_actions(self):
-        from test_horizon50_model_flow import HorizonTensorFlowTests
+        if __package__:
+            from .test_horizon50_model_flow import HorizonTensorFlowTests
+        else:
+            from test_horizon50_model_flow import HorizonTensorFlowTests
         model, methods = HorizonTensorFlowTests().framework()
         labels = np.repeat(np.arange(16, dtype=np.float32)[None] / 100, 50, axis=0)
         labels[1:] += .2

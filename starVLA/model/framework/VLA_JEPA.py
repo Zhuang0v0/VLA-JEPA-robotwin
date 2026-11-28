@@ -147,6 +147,18 @@ class VLA_JEPA(baseframework):
         logger.info(f"Model embedding size: {vla_embedding_size} ;tokenizer.vocab_size: {len(tokenizer)}")
         return action_tokens, action_token_ids, embodied_action_token_id
 
+    def _human_inputs(self, demos, batch_size):
+        mode = self.config.framework.get('human_condition', {}).get('mode', 'none')
+        if mode == 'none':
+            if demos is not None:
+                raise ValueError('Human demonstrations were supplied to a model configured without human conditions')
+            return {}
+        if mode != 'native_video':
+            raise ValueError('Unsupported human condition mode: ' + str(mode))
+        if demos is None or len(demos) != batch_size or any(demo is None for demo in demos):
+            raise ValueError('Every sample requires an explicit human demonstration in native_video mode')
+        return {'human_demos': demos}
+
     def forward(
         self,
         examples: List[dict] = None,
@@ -156,6 +168,8 @@ class VLA_JEPA(baseframework):
 
         """
         batch_images = [example["image"] for example in examples]  # [B, [PIL.Image]]
+        demos = [example.get('human_demo') for example in examples] if any('human_demo' in example for example in examples) else None
+        human_inputs = self._human_inputs(demos, len(examples))
         batch_videos = [example["video"] for example in examples]  #  [B, V, T, H, W, 3]
         instructions = [example["lang"] for example in examples]  # [B, str]
         actions = [example["action"]for example in examples] if "action" in examples[0] else None # label [B， len, 7]
@@ -174,13 +188,15 @@ class VLA_JEPA(baseframework):
         # Step 1: QWenVL input format
         if actions is not None:
             qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
-                images=batch_images, 
+                images=batch_images,
+                **human_inputs,
                 instructions=instructions,
                 prompt_replace_dict={"{actions}":self.replace_prompt, "{e_actions}":self.embodied_replace_prompt},
                 prompt_template=self.config.datasets.vla_data.get("CoT_prompt", "")) 
         else:
             qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
-                images=batch_images, 
+                images=batch_images,
+                **human_inputs,
                 instructions=instructions,
                 prompt_replace_dict={"{actions}":self.replace_prompt},
                 prompt_template=self.config.datasets.video_data.get("CoT_prompt", ""))
@@ -259,6 +275,7 @@ class VLA_JEPA(baseframework):
         batch_images: List[List[Image.Image]],  # Batch of PIL Image list as [view1, view2]
         instructions: List[str],
         state: Optional[np.ndarray] = None,
+        human_demos=None,
         **kwargs: str,
     ) -> np.ndarray:
         """
@@ -289,6 +306,7 @@ class VLA_JEPA(baseframework):
         qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
             images=batch_images, 
             instructions=instructions,
+            **self._human_inputs(human_demos, len(batch_images)),
             prompt_replace_dict={"{actions}":self.replace_prompt, "{e_actions}":self.embodied_replace_prompt})
         
         embodied_action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor([self.embodied_action_token_id], device=qwen_inputs['input_ids'].device))

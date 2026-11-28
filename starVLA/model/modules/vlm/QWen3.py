@@ -104,7 +104,7 @@ class _QWen3_VL_Interface(nn.Module):
             )
         return generation_output
 
-    def build_qwenvl_inputs(self, images, instructions, solutions=None, prompt_replace_dict=None, prompt_template=None, **kwargs):
+    def build_qwenvl_inputs(self, images, instructions, solutions=None, prompt_replace_dict=None, prompt_template=None, human_demos=None, **kwargs):
         """
         Build model inputs from raw data (images + instructions + optional solutions).
         Follow Oficial Qwen3-VL Instruct format: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
@@ -113,8 +113,14 @@ class _QWen3_VL_Interface(nn.Module):
         # Create messages: one message per sample
         messages = []
         assert len(images) == len(instructions), "Images and instructions must have the same length"
-        for imgs, instruction in zip(images, instructions):
+        self.last_human_input_audit = None
+        if human_demos is not None:
+            from robotwin_adapt.human_inputs import validate_human_demos, human_demo_prefix, process_human_inputs
+            human_demos = validate_human_demos(human_demos, len(images))
+        for sample_index, (imgs, instruction) in enumerate(zip(images, instructions)):
             content = [{"type": "image", "image": img} for img in imgs]
+            if human_demos is not None:
+                content = human_demo_prefix(human_demos[sample_index]) + content
 
             if prompt_template is None:
                 if "CoT_prompt" in self.config.datasets.vla_data:  # If using a grounding prompt to task
@@ -143,14 +149,20 @@ class _QWen3_VL_Interface(nn.Module):
 
         # Preparation for inference
 
-        batch_inputs = self.processor.apply_chat_template(
-        messages,
-        tokenize=True,
-        padding=True,
-        add_generation_prompt=True,
-        return_dict=True,
-        return_tensors="pt"
-        )
+        if human_demos is None:
+            batch_inputs = self.processor.apply_chat_template(
+            messages,
+            tokenize=True,
+            padding=True,
+            add_generation_prompt=True,
+            return_dict=True,
+            return_tensors="pt"
+            )
+        else:
+            human_config = self.config.framework.get("human_condition", {})
+            batch_inputs, self.last_human_input_audit = process_human_inputs(
+                self.processor, messages, images, human_demos,
+                max_input_tokens=human_config.get("max_input_tokens", 32768))
 
         #for k, v in batch_inputs.items():
         #    print(k, v.shape if isinstance(v, torch.Tensor) else v)

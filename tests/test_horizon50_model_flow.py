@@ -8,7 +8,7 @@ import ast
 import copy
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import sys
 import unittest
 from unittest.mock import patch
@@ -62,14 +62,16 @@ class HorizonTensorFlowTests(unittest.TestCase):
         namespace = dict(torch=torch, np=np, F=torch.nn.functional,
                          resize_images=lambda images, target_size: images)
         methods = actual_nodes(ROOT / 'starVLA/model/framework/VLA_JEPA.py',
-                               {'forward', 'predict_action'}, namespace, methods_of='VLA_JEPA')
+                               {'_human_inputs', 'forward', 'predict_action'}, namespace, methods_of='VLA_JEPA')
         model = SimpleNamespace(config=Config(framework=Config(
-            action_model=Config(action_dim=16), vj2_model=Config(num_views=3, context_mode='causal_prefix', loss_weight=.1)),
+            human_condition=Config(mode='none'), action_model=Config(action_dim=16),
+            vj2_model=Config(num_views=3, context_mode='causal_prefix', loss_weight=.1)),
             datasets=Config(vla_data=Config(image_size=224)), trainer=Config(repeated_diffusion_steps=1)),
             qwen_vl_interface=Qwen(), replace_prompt='world tokens', embodied_replace_prompt='action tokens',
             action_token_ids=[10], embodied_action_token_id=11, future_action_window_size=49,
             vj_encoder=SimpleNamespace(eval=lambda: None), vj_processor=None,
             vj_predictor=lambda states, tokens: states, action_model=Head())
+        model._human_inputs = MethodType(methods['_human_inputs'], model)
         return model, methods
 
     def test_framework_supervises_all_fifty_actions_and_backpropagates(self):

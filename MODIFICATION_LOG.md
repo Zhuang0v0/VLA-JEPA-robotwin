@@ -1,0 +1,94 @@
+# K50H32 人类示范条件修改日志
+
+## 2026-11-28：完成第一版输入适配
+
+完整人类 RGB 示范作为 Qwen 原生视频条件，训练和推理共用入口；动作预测和机器人未来 JEPA 预测都可以读取该条件。本轮没有增加人类未来 latent 损失、VJEPA 人类编码分支或 IFP。
+
+### 修改位置和来源
+
+- 仓库：`https://github.com/Zhuang0v0/VLA-JEPA-robotwin`。
+- 基线分支 `codex/k50h32-baseline-20261128`，提交 `fcfd1678ad94dab334f09d875437f5100443edb9`。
+- 实施分支 `codex/k50h32-human-condition-20261128`。
+- 原代码：`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/code`。
+- 修改副本：`/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/code`。
+- 审计文件：同一实验目录下 `audit/`。原始 254 个代码文件逐文件 SHA256 核验未变。
+- 初始化来源：原 run 的 `checkpoints/step-60000/model.pt`，SHA256 `c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835`。
+
+### 保持的实验条件
+
+预测 50 个动作目标、每次执行前 32 个后重新规划；机器人视频 8 帧、三视角、16 维 EEF；原 28 类 world-action token bank；冻结 VJEPA2、原 `causal_prefix` 目标和 WM 损失系数 0.1；动作尾部 `repeat_last`/保持目标；含填充的机器人视频样本不贡献 WM 监督。没有增加或重置 Qwen、动作头、世界预测器的参数结构。
+
+0.1 是沿用基线的系数，本轮未调参，不能解释为最优值。机器人未来预测的时间跨度未在本轮重新定义。
+
+### 改动清单与原因
+
+| 文件 | 改动与目的 |
+| --- | --- |
+| `robotwin_adapt/human_demo.py` | 按精确 `(task, episode_id)` 配对；检查重复/缺失/路径和任务覆盖；PyAV 全片解码、真实 PTS 采样、末帧与完整性校验；有界 LRU、只读 RGB 缓存。 |
+| `robotwin_adapt/data.py` | 可选挂载 HumanDemoStore、附加示范字段；机器人视频/状态/动作/尾部标签保持原语义。 |
+| `robotwin_adapt/human_inputs.py` | 标注人类示范与当前机器人图像；显式源 FPS/帧索引 metadata；禁用二次采样与文本截断，核验实际网格/token/末帧填充。 |
+| `starVLA/model/modules/vlm/QWen3.py` | 条件路径接原生视频 processor，基线路径保留；输入审计不混入模型 kwargs。 |
+| `starVLA/model/framework/VLA_JEPA.py` | forward/predict_action 共用显式 human_demos；缺示范或误传条件报错。 |
+| `robotwin_adapt/runtime.py` | 保存 native_video、12 fps 和输入预算，供部署恢复输入模式。 |
+| `robotwin_adapt/policy.py` | set_demo/clear_demo；native 模型必须绑定示范，任务切换不能默用旧示范。 |
+| `robotwin_adapt/human_train.py` | 独立严格全模型初始化、新优化器/RNG/学习率计划/输出目录；保存来源及逐 microbatch 输入审计。 |
+| `configs/human_native_12fps.yaml` | 绑定已核验的 60000 步权重、正式 train manifest、配对表与独立输出目录；batch=1 是验证起点。 |
+| `configs/robotwin_h50_exec32_human.yaml.example` | 通用模板，来源占位符须替换核验。 |
+| `robotwin_adapt/human_eval.py`、`eval_robotwin.py` | 显式 task→human-video 映射、逐 episode 清空绑定、视频/map 哈希记录；native H50 评估要求执行 32 步。 |
+| `robotwin_adapt/stage_metrics.py` | 条件模型的离线指标路径显式传递示范，缺失即报错。 |
+| `cluster/hanhai/h50_exec32_eval_template/common.py`、`prepare_h50_exec32_eval.py` | 旧冻结模板明确拒绝 native_video，更新模板哈希，防止混用评测协议。 |
+| `tests/test_human*.py` | 配对、解码、时间、processor、策略接线、严格初始化、日志、评测契约。 |
+| `tests/test_horizon50_model_flow.py`、`test_world_padding_loss.py` | 旧 AST 夹具绑定真实新增方法并兼容包导入，保留 50 步动作/梯度/padding 断言。 |
+| `docs/HUMAN_CONDITIONING.md` | 已核实的训练、推理、评测命令与边界。 |
+
+### 采样与时间接口
+
+采样版本 `human_rgb_nearest_pts_12hz_terminal_v1`：完整解码，在 12 Hz 时间网格选择最近真实帧、重复索引去重，并保留末帧。准确含义是“12 Hz 采样＋末帧”，末段间隔可能更短，没有固定帧数截尾。
+
+实测环境 Transformers 4.57.0、PyTorch 2.6.0、PyAV 12.3.0。原生 processor 默认会以 2 fps 重采样，现显式 `do_sample_frames=False`。VideoMetadata 使用源 FPS 和源索引，不能把源 FPS 替换为采样后的 12。奇数帧仅补一次末帧，真实帧数和 processor 帧数分开审计。Qwen 文本时间显示到 0.1 秒，审计保留未舍入时间。
+
+当前原生时间接口要求 CFR；检测到 VFR 则明确拒绝。`human_max_input_tokens=32768` 是超限报错阈值，不代表已验证容量；超限不会悄悄丢帧。
+
+### 实际验证结果
+
+1. **配对覆盖**：正式 train 的 43 个任务、2100 条机器人轨迹全部有唯一映射，涉及 852 个不同人类 RGB 视频；不会自动把其它机器人轨迹加入训练。
+2. **真实视频/processor**：扫描 852 个视频头；选最短/中间/最长三条完整解码并过真实 processor。时长约 5.04/5.04/7.04 秒，真实采样 61/61/85 帧、processor 62/62/86 帧、输入约 12k tokens，当前机器人三视图保留。这不是 852 条全量解码验证。
+3. **CPU 测试**：瀚海实际模型环境运行 59 项人类条件测试和 42 项 K50H32 回归，全部通过、无跳过，包含真实 PyAV/真实 Qwen processor；原动作监督、WM padding、数值精度回归通过。
+4. **训练入口预检**：`--preflight-only` 核验权重完整 SHA、源统计量、正式机器人预检及 2100 条配对。新配置的 framework 除 human_condition 外与原保存配置完全一致。未创建训练输出。
+5. **GPU**：复用 allocation `1355803`、`gnode05` 的空闲 A100，核验 UUID 和空闲显存后执行一次限时验证，未申请新卡。
+
+| GPU 检查项 | 结果 |
+| --- | --- |
+| 严格初始化 | 1617 个 state-dict key 全匹配，未跳过/重置 |
+| 单样本输入 | 人类 61 帧→processor 62 帧，共 12671 tokens |
+| 推理动作 | `(1, 50, 16)`，数值有限 |
+| 同机器人输入、同随机种子，替换人类示范 | embodied token 平均绝对差 1.74534；动作平均绝对差 0.30767 |
+| 反向损失 | action 5.36852；已乘 0.1 的 WM 为 0.130741 |
+| 有梯度的参数张量（各模块梯度有限且至少一项非零） | Qwen 624、动作头 248、世界预测器 152 |
+| 冻结 VJEPA2 | 无梯度 |
+| 显存峰值 | 推理 23.84 GiB；反向 27.93 GiB |
+| 更新/保存 | 0 次优化器更新，未写新模型权重，没有正式训练 |
+
+示范替换只验证条件进入计算，不证明语义模仿、任务成功或收益。单样本显存不含优化器状态，不能代表整集、多卡或更大 batch 的容量。
+
+### 排错与实施记录
+
+- 远端测试发现 pytest 未安装，改为标准库 unittest，未改共享环境。
+- PyAV InvalidDataError 是 ValueError 子类；现保留异常原因并统一补充视频路径和解码上下文。
+- 旧 AST fixture 漏绑 `_human_inputs`，已修复夹具并重跑真实 CPU PyTorch 回归。
+- GPU 脚本先在 UUID 字符串前缀、模型设备迁移处退出；修复验证脚本后通过。未降低采样率、缩短视频或放宽严格加载。
+- 常驻通用 SSH 队列方案被自动审核拒绝；实际使用一次一个固定请求、执行后退出的连接，保留严格主机校验与加密凭据读取。
+- 只读缓存交给 processor 前显式复制，消除不可写数组转换警告。
+- 每个完成 forward 的 microbatch 写 `human-inputs-rankN.jsonl`，校验并记录示范 ID/采样版本/FPS/帧数/token 数；不记录 RGB 或全长时间数组。
+
+### 后续实验与边界
+
+- 本轮没有启动正式训练、优化器 step 或闭环评测，没有修改旧训练目录。
+- 正式对比需确定与基线一致的有效 batch、更新数、学习率预算和种子。绑定 YAML 的 batch=1、1000 steps 是保守试验配置，不能直接当成公平对比结果。
+- 未实测完整训练的优化器显存、吞吐与 loader 瓶颈；随机窗口可能重复解码全片，2 项 LRU 命中率需实测。token 限额在 CPU 预处理后检查，不能限制前面的解码内存峰值。
+- 通用 `robotwin_adapt.eval_robotwin` 支持新条件；旧冻结全套评测控制器尚未扩展，明确拒绝 native_video。
+- VJEPA 人类 latent 输入、IFP、人类未来 JEPA 目标及反事实 benchmark 均未在本轮实现。
+
+### 复查证据
+
+实验 `audit/` 保留 `real_data_probe.json`、`bound_config_preflight.json`、`cpu_regression.json`、`gpu_smoke.json`、`gpu_smoke_process.json` 和失败尝试 `history/`。最终同步另存 `implementation_sync.json` 及逐文件 SHA256。完整用法见 `docs/HUMAN_CONDITIONING.md`。

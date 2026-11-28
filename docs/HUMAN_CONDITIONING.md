@@ -1,0 +1,137 @@
+# 人类示范条件：训练、推理与评测
+
+本实验把完整人类 RGB 示范作为 **Qwen 原生视频条件**，与当前机器人三视图一起输入。原有 action/embodied token、动作头和机器人世界模型继续使用。模型预测 50 个动作目标，正常执行前 32 个后重新规划；机器人世界模型仍使用原来的 8 帧、冻结 VJEPA2、`causal_prefix` 与权重 0.1 的 L1 目标。没有新增人类未来 latent 损失或 IFP，也没有在本次改动中重新定义机器人未来预测的时间跨度。
+
+## 固定来源与配置
+
+当前独立代码目录：
+
+```bash
+ROOT=/home/dengjjgroup/zhuangxy/vlajepa_context_scaling
+EXPERIMENT="$ROOT/experiments/20261128_k50h32_human_condition"
+CODE="$EXPERIMENT/code"
+MODEL_PY="$ROOT/eval/envs/model/bin/python"
+CONFIG="$CODE/configs/human_native_12fps.yaml"
+ROBOT_PREFLIGHT="$ROOT/robotwin_validation/h50_k32_stage_a_20261125_8gpu/preflight_train/preflight.json"
+cd "$CODE"
+```
+
+`configs/human_native_12fps.yaml` 是本实验绑定配置；通用模板为 `configs/robotwin_h50_exec32_human.yaml.example`。模板中的 `REPLACE_...` 不能直接运行。本次绑定来源为：
+
+- `source_run`：`ROOT/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run`。
+- `source_checkpoint`：上述目录的 `checkpoints/step-60000/model.pt`。
+- SHA256：`c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835`。
+
+入口会核验 SHA、基线架构、正式 train 预检、归一化统计量和逐轨迹配对覆盖。全部模型 key、shape 和 dtype 必须匹配，并以 `strict=True` 载入；包括动作头、预测器和冻结编码器。优化器、学习率计划、RNG 和数据位置从新实验的第 0 步开始。新检查点中的 `step-100.pt` 表示 **100 次新更新**，不表示源训练的第 60100 步。
+
+`output` 必须是新 `experiment_root` 的子目录，且不存在；实验根不能与 `source_run` 重叠。这里保存的检查点是模型权重文件，不含完整优化器等续训状态，不能称为原 run 的恢复。
+
+## 人类视频采样与预算
+
+`HumanDemoStore` 根据精确的 `(task, episode_id)` 连接正式机器人 train manifest 与配对表，不把完整配对表中的其它机器人轨迹自动加入训练。人类视频全片解码，按真实 PTS 在 12 Hz 网格附近选择最近帧，保留末帧并去掉重复索引。采样版本为 `human_rgb_nearest_pts_12hz_terminal_v1`。
+
+视频完整长度不同，帧数和 token 数也不同。`human_max_frames: null`；超出 `human_max_input_tokens` 时直接报错，不能悄悄截掉视频尾部。32768 是配置中的显式上限，不能由此推断整集训练一定能放入显存。当前原生 Qwen 时间接口要求源帧索引/FPS 与真实时间吻合；不满足这一条件的 VFR 视频会被拒绝。
+
+奇数个输入帧可以由 Qwen 的时间 patch 补最后一帧。日志分别记录真实采样帧与 processor 帧数，这一技术填充不代表新增观测。
+
+## CPU 检查
+
+以下命令不启动模型训练。预检需要读取并哈希大检查点，但不构建模型，也不解码全部视频；PASS 只说明数据连接、文件存在性与固定来源通过，不代表视频/token/显存或闭环成功已通过。
+
+```bash
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
+"$MODEL_PY" -m robotwin_adapt.human_train \
+  --config "$CONFIG" --preflight-report "$ROBOT_PREFLIGHT" \
+  --preflight-only \
+  --preflight-output "$EXPERIMENT/human-preflight-$(date +%Y%m%d-%H%M%S).json"
+
+"$MODEL_PY" -m unittest discover -s tests -p test_human_training.py -v
+"$MODEL_PY" -m unittest discover -s tests -p test_human_eval.py -v
+
+VLAJEPA_QWEN_PROCESSOR_PATH="$ROOT/models/Qwen3-VL-2B-Instruct" \
+"$MODEL_PY" -m unittest discover -s tests -p test_human_inputs.py -v
+```
+
+最后一条在本地已有 Qwen processor 文件上检查原生视频处理，不下载模型权重。单元测试和 processor 检查不代替完整模型的真实前向、反向、显存与吞吐检查。
+
+本次完整模型已通过一条真实样本的严格载入、前向和反向：1617 个 key 全载入，人类 61 个真实采样帧对应 processor 62 帧、12671 个输入 token，动作输出为 `[1,50,16]`，峰值 allocated 显存约 27.93 GiB。Qwen、动作头和预测器有有限非零梯度，冻结 teacher 无梯度；完成的优化器更新数为 0。它证明该样本的线路可运行，不代表所有示范长度或更大 batch 的容量均已验证。
+
+## 训练命令与日志
+
+下面是实际训练入口，执行会开始优化器更新。应在已经核验、分配给本实验的计算节点/GPU 上运行。该命令不申请资源，也不复用历史作业号。`VLAJEPA_GPU_UUID` 必须设置为当前核验的完整 GPU UUID；此单进程命令要求配置里的 `expected_world_size: 1` 和相应有效 batch 一致。
+
+```bash
+CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" \
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
+"$MODEL_PY" -m robotwin_adapt.human_train \
+  --config "$CONFIG" --preflight-report "$ROBOT_PREFLIGHT"
+```
+
+先用独立的短测配置验证容量时，显式把 `max_steps` 设为短测更新数、`save_every` 设为对应间隔，并使用新的 `output`。入口没有自动降 batch、降 FPS 或续训的行为。模板的保守 batch 设置不构成与原八卡有效 batch 80 的公平性能对照；正式对照还需统一初始化、数据、有效 batch、优化预算等设置。
+
+| 文件 | 内容 |
+|---|---|
+| `statistics.json`、`model_config.json` | 推理直接读取的归一化统计和模型配置，含人类输入模式、预算、配对表 hash 和采样版本 |
+| `lineage.json`、`human_preflight.json` | 严格初始化、新状态来源、数据/配对/预检/检查点绑定 |
+| `metrics.jsonl`、`metrics-rankN.jsonl` | 每次成功更新的平均 loss、梯度、耗时与显存；`wm_loss` 已乘 0.1 |
+| `human-inputs-rankN.jsonl` | 每个完成前向的 microbatch 一行精简的人类输入审计 |
+| `step-N.pt`、`checkpoints.jsonl` | 可供 policy 载入的模型权重与发布记录 |
+
+microbatch 是一次送入模型的小批次；梯度累积可能让多个 microbatch 合成一次优化器更新。审计包含 `human_id`、采样版本/FPS、源/采样/processor 帧数、有效输入 token 数、视频及机器人图片视觉 token 数。它不写 RGB 帧、整段时间戳或位置 token 数组，因此日志量随 batch 大小变化。`target_update_step` 是该批拟参与的新更新号，`microbatch_index` 在该进程内递增，`microbatch_in_update` 表示累积中的位置。
+
+训练从解包后的 Qwen wrapper 读取 `last_human_input_audit`，核验它属于当前数据样本后，在反向前落盘。身份、帧数或预算不符、审计缺失时停止；不会写一条看起来成功的替代记录。未完成前向的异常批次不产生完整消费审计。
+
+## 推理接入
+
+`RUN` 应指向新训练 `output`，其中直接包含 `model_config.json` 和 `statistics.json`；`CHECKPOINT` 是该目录已发布的 `step-N.pt`。训练使用示范，部署时也必须提供示范。下面代码接入已创建的 RoboTwin `TASK_ENV`；`env`、视频路径和指令由当前 episode 提供：
+
+```python
+from robotwin_adapt.policy import RobotwinPolicy, execute_prediction
+
+policy = RobotwinPolicy(run=RUN, checkpoint=CHECKPOINT, device="cuda:0")
+policy.clear_demo()
+policy.set_demo(video_path=HUMAN_VIDEO, human_id=HUMAN_ID)
+# 每次调用预测 H50，正常执行 K32；函数在成功或动作步数上限处停止。
+success = execute_prediction(env, policy, instruction=INSTRUCTION, execute_steps=32)
+```
+
+同一 episode 内复用当前示范。换任务或换目标时清理并重新绑定；不要把上一目标的示范留给下一集。`predict_action` 的直接调用接口是 `human_demos=[decoded_demo]`，其中 `decoded_demo` 必须使用与训练相同的 `read_video(..., fps=12)` 结果。只向训练期世界模型传示范，无法替代这条部署动作输入路径。
+
+## 通用评测入口
+
+通用入口增加 `--human-demo-map`。JSON 为 task 到参考示范的显式映射，例如：
+
+```json
+{
+  "stamp_seal": {
+    "video_path": "/absolute/path/to/the/selected/human.mp4",
+    "human_id": "selected-stamp-seal-reference"
+  }
+}
+```
+
+相对路径以映射文件所在目录为基准。映射必须覆盖实际选择的全部任务；上例只说明格式，不是完整七任务配置。这里允许给未见任务提供人类参考视频，不通过训练用 `HumanDemoStore` 读取未见任务机器人标签。
+
+下面的变量必须指向已存在的检查点、共享专家有效初态库、完整示范映射，以及同时具备模型与模拟器依赖的评测 Python 环境。命令使用当前通用 driver 的真实参数；它不是已验收的集群正式 benchmark 启动器。
+
+```bash
+EVAL_PY="${VLAJEPA_EVAL_PY:?set the verified model-and-simulator Python}"
+RUN="${VLAJEPA_HUMAN_RUN:?set the new training output}"
+CHECKPOINT="${VLAJEPA_HUMAN_CHECKPOINT:?set its published step-N.pt}"
+BANK="${VLAJEPA_SEED_BANK:?set the fixed expert-valid seed bank}"
+DEMO_MAP="${VLAJEPA_HUMAN_DEMO_MAP:?set the complete task-to-video JSON}"
+
+CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" \
+"$EVAL_PY" -m robotwin_adapt.eval_robotwin rollout \
+  --robotwin-root "$ROOT/code/RoboTwin" \
+  --zero-wam-root "$ROOT/code/Zero-WAM" \
+  --bank "$BANK" --run "$RUN" --checkpoint "$CHECKPOINT" \
+  --records "$EXPERIMENT/human-eval-$(date +%Y%m%d-%H%M%S).jsonl" \
+  --human-demo-map "$DEMO_MAP" --execute-steps 32
+```
+
+默认选择七个未见任务。评测其它组时显式加 `--tasks task_a task_b ...`，其任务集合必须与固定 seed bank 对应。native H50 模型若未指定 K32，或缺少所选任务示范，会在模型载入前报错。逐 episode 清旧示范并绑定当前参考；records/provenance 记录 `condition=human_video`、human ID、视频 SHA、映射 SHA 和采样信息。纯机器人 baseline 不传 `--human-demo-map`，保留原输入路径和 `language_only` 条件。
+
+当前集群正式闭环评测还涉及 GPU/SAPIEN PCI 绑定、相机采集、规划器运行时与渲染协议。`cluster/hanhai/h50_exec32_eval_template` 及其 H50 生成路径仍属于原固定协议，现已明确拒绝 native checkpoint 或 human map；不能仅换检查点就声称支持本实验。历史评测控制器也不会因改了 `RobotwinPolicy` 自动得到正确的人类示范映射。
+
+`stage_metrics.offline_action_probe` 会从验证 dataset 的 `human_demo` 透传示范，缺失时直接报错；这只是一条离线动作预测 probe，不是闭环成功率。示范交换导致数值变化也只证明输入接通；检验目标语义仍需固定初始场景、不同合法目标示范和对应目标的成功评分。

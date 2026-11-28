@@ -13,7 +13,7 @@ import shlex
 
 SERVER_ROOT = Path('/home/dengjjgroup/zhuangxy/vlajepa_context_scaling')
 TEMPLATE_SHA256 = {
-    'common.py': '139b4db65f197d5a23d92d64edd0af063af79dcd471641ae668a99f0853729c4',
+    'common.py': '2fbebed87e0616aef5c249344b349b22cbc5e5dad09cec4ca75d96f0608cd3d9',
     'controller.py': '59847881f0736bc00e49506bc07d1b9dec3ed70344edacd4cb75324c1ab57b32',
     'eval_worker.py': '172529909e8408f67b8827621b0e59b77b20b148f62b1585d073caf42398da5a',
     'eval_job.sh': 'd7f81e0e1b5ca912be9ffcde44f7fb487f8f21a4576b300b0517af891eba1937',

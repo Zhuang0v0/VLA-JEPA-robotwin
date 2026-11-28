@@ -51,6 +51,9 @@ def canonical_task(task):
 
 
 def validate_config(config):
+    if config.get('human_demo_map') is not None or config.get('human_mode', 'none') != 'none':
+        raise ValueError('This fixed legacy evaluation template does not support human conditions; '
+                         'use robotwin_adapt.eval_robotwin rollout --human-demo-map with a new evaluation protocol')
     if config['equivalent_step'] != 30000 or config['new_run_step'] != 15000:
         raise ValueError('This isolated harness permits only equivalent 30000')
     if Path(config['run']) != EXPECTED_RUN or Path(config['code_path']) != EXPECTED_OUT / 'code':
@@ -167,9 +170,16 @@ def stat_identity(path):
 def freeze_inputs(out, config):
     """Hash the large checkpoint once, then require its exact stat identity per worker."""
     out = Path(out)
+    if config.get('human_demo_map') is not None or config.get('human_mode', 'none') != 'none':
+        raise ValueError('This fixed legacy evaluation template does not support human conditions; '
+                         'use robotwin_adapt.eval_robotwin rollout --human-demo-map with a new evaluation protocol')
     run = Path(config['run'])
     files = {'checkpoint': Path(config['checkpoint']), 'model_config': run / 'full/model_config.json',
              'statistics': run / 'full/statistics.json'}
+    model_config = json.loads(files['model_config'].read_text())
+    if model_config.get('framework', {}).get('human_condition', {}).get('mode', 'none') != 'none':
+        raise ValueError('This fixed legacy evaluation template cannot evaluate a native-video checkpoint; '
+                         'use robotwin_adapt.eval_robotwin rollout --human-demo-map with a new evaluation protocol')
     binding = {'equivalent_step': 30000, 'new_run_step': 15000, 'renderer_mode': 'rt',
                'config': config, 'files': {}, 'code_sha256': verified_code_manifest(config),
                'evaluation_only_overlays': EVAL_OVERLAYS}

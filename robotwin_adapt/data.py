@@ -148,8 +148,12 @@ def valid_starts(length, video_frames, action_horizon, tail_padding='drop'):
 
 class EpisodeDataset:
     def __init__(self, manifest, statistics, video_frames=8, action_horizon=7,
-                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None, tail_padding='drop'):
+                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None, tail_padding='drop',
+                 human_store=None):
         self.manifest = read_manifest(manifest, expected_tasks)
+        self.human_store = human_store
+        self.human_pair_coverage = (human_store.validate_coverage(self.manifest['episodes'])
+                                    if human_store is not None else None)
         self.statistics = statistics
         self.frames, self.horizon = video_frames, action_horizon
         self.tail_padding = validate_tail_padding(tail_padding)
@@ -209,10 +213,14 @@ class EpisodeDataset:
         anchor = data['state'][start]
         # Repeat the final absolute EEF target before relative encoding, preserving rotation and grippers.
         target = encode_relative(data['action'][action_indices], anchor)
-        return {'image': images, 'video': np.stack(videos), 'lang': episode['instruction'],
+        example = {'image': images, 'video': np.stack(videos), 'lang': episode['instruction'],
                 'state': normalize(anchor[None], self.statistics['state']),
                 'action': normalize(target, self.statistics['action']),
                 'action_padding_mask': action_padding_mask, 'video_padding_mask': video_padding_mask}
+        if self.human_store is not None:
+            demo = self.human_store.get(episode['task'], episode['episode_id'])
+            example.update(human_demo=demo, human_id=demo['human_id'], human_timestamps=demo['timestamps'])
+        return example
 
 def collate_examples(examples):
     return examples

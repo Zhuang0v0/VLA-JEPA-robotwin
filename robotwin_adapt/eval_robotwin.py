@@ -166,6 +166,7 @@ def prepare_bank(options, config, fingerprint):
 
 def run_bank(options, config, fingerprint):
     from .policy import RobotwinPolicy, execute_prediction
+    from .human_eval import HumanEvalCondition, human_mode
     bank = json.loads(Path(options.bank).read_text())
     if bank['protocol'] != fingerprint:
         raise ValueError('Simulator/config differs from the accepted-seed bank')
@@ -175,6 +176,12 @@ def run_bank(options, config, fingerprint):
         raise ValueError('Accepted-seed bank differs from the selected evaluation tasks')
     if getattr(options, 'seed_start', None) is not None and bank.get('seed_start') != options.seed_start:
         raise ValueError('Accepted-seed bank differs from the selected seed start')
+    saved_model_config = json.loads((Path(options.run) / 'model_config.json').read_text())
+    saved_horizon = saved_model_config.get('framework', {}).get('action_model', {}).get('action_horizon')
+    if human_mode(saved_model_config) == 'native_video' and saved_horizon == 50 and options.execute_steps != 32:
+        raise ValueError('Native H50 evaluation requires explicit --execute-steps 32 to preserve the trained K32 protocol')
+    condition = HumanEvalCondition(human_mode(saved_model_config),
+                                  getattr(options, 'human_demo_map', None), selected)
     policy = RobotwinPolicy(options.run, options.checkpoint, options.device)
     output = Path(options.records)
     # No resume-by-skipping: preserve one independently complete result set.
@@ -184,7 +191,7 @@ def run_bank(options, config, fingerprint):
             'seed_bank_sha256': sha256_file(options.bank),
             'statistics_sha256': sha256_file(Path(options.run) / 'statistics.json'),
             'model_config_sha256': sha256_file(Path(options.run) / 'model_config.json'),
-            'execute_steps': options.execute_steps, 'condition': 'language_only',
+            'execute_steps': options.execute_steps, **condition.provenance(),
         }, indent=2))
         for seed, tasks in bank['accepted_seeds'].items():
             for task, episode_seeds in tasks.items():
@@ -196,6 +203,7 @@ def run_bank(options, config, fingerprint):
                         env.setup_demo(now_ep_num=episode_id, seed=episode_seed, is_test=True, **dict(config, task_name=task))
                         instruction = bank['instructions'][seed][task][str(episode_seed)]
                         env.set_instruction(instruction=instruction)
+                        episode_condition = condition.bind_episode(policy, task)
                         success = False
                         while env.take_action_cnt < env.step_lim:
                             before = env.take_action_cnt
@@ -205,7 +213,7 @@ def run_bank(options, config, fingerprint):
                             if env.take_action_cnt == before:
                                 raise RuntimeError('Simulator did not advance')
                         row = {'task': task, 'seed': int(seed), 'episode_seed': episode_seed,
-                               'success': success, 'instruction': instruction}
+                               'success': success, 'instruction': instruction, **episode_condition}
                         destination.write(json.dumps(row) + '\n')
                         destination.flush()
                     finally:
@@ -225,11 +233,12 @@ def main():
     parser.add_argument('--checkpoint')
     parser.add_argument('--records')
     parser.add_argument('--device', default='cuda:0')
-    parser.add_argument('--execute-steps', type=int, default=1)
+    parser.add_argument('--human-demo-map', help='JSON task -> {video_path,human_id}; required for native_video models')
+    parser.add_argument('--execute-steps', type=int, default=1, help='Native H50 evaluation requires 32')
     options = parser.parse_args()
     root, zero_wam = Path(options.robotwin_root).resolve(), Path(options.zero_wam_root).resolve()
     options.bank = str(Path(options.bank).resolve())
-    for key in ('run', 'checkpoint', 'records'):
+    for key in ('run', 'checkpoint', 'records', 'human_demo_map'):
         if getattr(options, key):
             setattr(options, key, str(Path(getattr(options, key)).resolve()))
     if options.mode == 'rollout' and not all((options.run, options.checkpoint, options.records)):

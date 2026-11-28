@@ -208,8 +208,15 @@ def offline_action_probe(model,dataset,selection,statistics,seed=7362,batch_size
         with torch.inference_mode():
             for start in range(0,len(selection),batch_size):
                 selected=selection[start:start+batch_size];examples=[dataset[x['dataset_index']] for x in selected]
+                human_inputs={}
+                mode=getattr(model,'config',{}).get('framework',{}).get('human_condition',{}).get('mode','none')
+                if mode=='native_video':
+                    demos=[example.get('human_demo') for example in examples]
+                    if any(demo is None for demo in demos):
+                        raise ValueError('Native-video action probe needs human_demo in every dataset sample')
+                    human_inputs['human_demos']=demos
                 result=model.predict_action(batch_images=[x['image'] for x in examples],instructions=[x['lang'] for x in examples],
-                    state=np.stack([x['state'] for x in examples]))
+                    state=np.stack([x['state'] for x in examples]),**human_inputs)
                 measured=action_prediction_metrics(result['normalized_actions'],examples,statistics,selected)
                 rows.extend(measured['rows'])
     finally:

@@ -44,6 +44,16 @@ def make_model_config(settings):
     cfg.datasets.vla_data.with_state = True
     cfg.datasets.vla_data.image_size = 224
     cfg.datasets.vla_data.action_horizon = horizon
+    human_mode = getattr(settings, 'human_mode', 'none')
+    if human_mode not in ('none', 'native_video'):
+        raise ValueError('human_mode must be none or native_video')
+    if human_mode == 'native_video':
+        fps = float(getattr(settings, 'human_fps', 12))
+        limit = getattr(settings, 'human_max_input_tokens', 32768)
+        if fps != 12 or type(limit) is not int or limit < 1:
+            raise ValueError('Human conditions require full-duration 12 fps and a positive input-token budget')
+        cfg.framework.human_condition = dict(mode=human_mode, fps=fps, max_input_tokens=limit,
+                                            max_frames=None, coverage='full_duration')
     return cfg
 
 def build_model(cfg):
