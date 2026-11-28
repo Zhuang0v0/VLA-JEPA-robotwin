@@ -31,6 +31,20 @@ from starVLA.model.modules.world_model.vj2_predictor import VisionTransformerPre
 from starVLA.training.trainer_utils.trainer_tools import resize_images
 from starVLA.model.tools import FRAMEWORK_REGISTRY
 
+
+def resolve_action_token_bank_size(config):
+    """Decouple world-model token identities from the actuator prediction horizon."""
+    horizon = config.framework.action_model.action_horizon
+    count = config.framework.vj2_model.get("action_token_bank_size", None)
+    if count is None:
+        if horizon != 7:
+            raise ValueError("Non-legacy action horizons require an explicit world-model action_token_bank_size")
+        count = horizon * 4
+    if type(count) is not int or count < 1:
+        raise ValueError("action_token_bank_size must be a positive integer")
+    return count
+
+
 @FRAMEWORK_REGISTRY.register("VLA_JEPA")
 class VLA_JEPA(baseframework):
     """
@@ -58,12 +72,13 @@ class VLA_JEPA(baseframework):
         """
         super().__init__()
         self.config = config
+        action_token_bank_size = resolve_action_token_bank_size(self.config)
         self.qwen_vl_interface = get_vlm_model(config=self.config)
         embodied_action_token = self.config.framework.vj2_model.get("embodied_action_token", "<|embodied_action|>")
         action_tokens, self.action_token_ids, self.embodied_action_token_id = self.expand_tokenizer(
             tokenizer=self.qwen_vl_interface.processor.tokenizer,
             special_action_token=self.config.framework.vj2_model.special_action_token,
-            max_action_tokens=self.config.framework.action_model.action_horizon * 4,
+            max_action_tokens=action_token_bank_size,
             embodied_action_token=embodied_action_token
         )
 
@@ -84,6 +99,8 @@ class VLA_JEPA(baseframework):
         self.vj_encoder.eval()
 
         tubelet_size = self.vj_encoder.config.tubelet_size
+        if len(action_tokens) < self.config.framework.vj2_model.num_frames // tubelet_size - 1:
+            raise ValueError("The world-model token bank cannot cover the configured video transitions")
         self.vj_predictor = VisionTransformerPredictorAC(
             num_frames=self.config.framework.vj2_model.num_frames//tubelet_size,
             img_size=((self.vj_encoder.config.image_size, self.vj_encoder.config.image_size)),
@@ -147,6 +164,12 @@ class VLA_JEPA(baseframework):
 
         batch_videos = np.stack(batch_videos)  #  [B, V, T, H, W, 3]
         batch_videos = batch_videos.transpose(0,1,2,5,3,4)  # [B, V, T, 3, H, W]
+        video_padding_masks = None
+        if any('video_padding_mask' in example for example in examples):
+            video_padding_masks = np.stack([example.get('video_padding_mask',
+                np.zeros(batch_videos.shape[2], dtype=bool)) for example in examples])
+            if video_padding_masks.shape != (len(examples), batch_videos.shape[2]):
+                raise ValueError('Video padding masks must cover every frame of each clip')
 
         # Step 1: QWenVL input format
         if actions is not None:
@@ -182,7 +205,7 @@ class VLA_JEPA(baseframework):
             embodied_action_tokens = last_hidden[embodied_action_indices[0], embodied_action_indices[1], :].view(B, -1, H)  # [B, action_len, H]
         
             # Robotwin: frozen encoding, explicit views, optional causal prefixes.
-            from robotwin_adapt.world_model import encode_world_states
+            from robotwin_adapt.world_model import encode_world_states, world_prediction_loss
             self.vj_encoder.eval()
             input_states, gt_states = encode_world_states(
                 self.vj_encoder, self.vj_processor, batch_videos,
@@ -194,11 +217,8 @@ class VLA_JEPA(baseframework):
                 action_tokens
             )
 
-            teacher_forcing_wm_loss = F.l1_loss(
-                predicted_states,
-                gt_states,
-                reduction="mean"
-            )
+            teacher_forcing_wm_loss = world_prediction_loss(
+                predicted_states, gt_states, video_padding_masks)
         
         if "action" not in examples[0]:
             return {"wm_loss": teacher_forcing_wm_loss}
@@ -209,7 +229,12 @@ class VLA_JEPA(baseframework):
             actions = torch.tensor(
                 np.array(actions), device=last_hidden.device, dtype=torch.float32
             )  # [B, T_full, action_dim]
+            if (actions.ndim != 3 or actions.shape[1] < self.future_action_window_size + 1
+                    or actions.shape[2] != self.config.framework.action_model.action_dim):
+                raise ValueError("Action supervision does not cover the configured prediction horizon and dimensions")
             actions_target = actions[:, -(self.future_action_window_size+1):, :]  # (B, chunk_len, action_dim)
+            # Repeated tail actions are explicit hold targets and stay supervised;
+            # action_padding_mask is audit metadata, unlike the WM video mask.
 
             repeated_diffusion_steps = (
                 self.config.trainer.get("repeated_diffusion_steps", 4) if self.config and self.config.trainer else 4
@@ -286,6 +311,8 @@ class VLA_JEPA(baseframework):
         # Step 4: Action Expert Forward and Loss
         with torch.autocast("cuda", enabled=False):
             pred_actions = self.action_model.predict_action(embodied_action_tokens.float(), state.float() if state is not None else None)  # (B, chunk_len, action_dim)
+        if pred_actions.ndim != 3 or pred_actions.shape[1] != self.future_action_window_size + 1:
+            raise RuntimeError("The action head returned a different prediction horizon than the saved model configuration")
 
         normalized_actions = pred_actions.detach().cpu().numpy()
         return {"normalized_actions": normalized_actions, "embodied_action_tokens": embodied_action_tokens.to(dtype=torch.float32).detach().cpu().numpy()}

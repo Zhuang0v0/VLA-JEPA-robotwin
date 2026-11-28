@@ -16,6 +16,14 @@ def select_cuda_device(device):
     return torch.device('cuda', index)
 
 def make_model_config(settings):
+    horizon = settings.action_horizon
+    token_count = getattr(settings, 'world_action_token_count', None)
+    if settings.video_frames != 8 or type(horizon) is not int or horizon not in (7, 50):
+        raise ValueError('RoboTwin transfer supports 8 video frames with an explicit 7- or 50-action recipe')
+    if horizon == 50 and token_count != 28:
+        raise ValueError('The 50-action transfer recipe requires world_action_token_count=28 to preserve pretrained token IDs')
+    if token_count is not None and (type(token_count) is not int or token_count != 28):
+        raise ValueError('RoboTwin pretrained transfer preserves the original bank of 28 world-action token types')
     cfg = OmegaConf.load(ROOT / 'scripts/configs/vlajepa_libero_ft.yaml')
     cfg.framework.qwenvl.base_vlm = settings.qwen_path
     cfg.framework.vj2_model.base_encoder = settings.vjepa_path
@@ -23,6 +31,9 @@ def make_model_config(settings):
     cfg.framework.vj2_model.num_frames = settings.video_frames
     cfg.framework.vj2_model.context_mode = settings.world_context
     cfg.framework.vj2_model.loss_weight = settings.wm_loss_weight
+    if token_count is not None:
+        # This bank conditions the short video world model; it is independent of actuator horizon.
+        cfg.framework.vj2_model.action_token_bank_size = token_count
     cfg.framework.action_model.action_dim = 16
     cfg.framework.action_model.state_dim = 16
     cfg.framework.action_model.action_horizon = settings.action_horizon
@@ -32,8 +43,7 @@ def make_model_config(settings):
     # Data are supplied by EpisodeDataset; no upstream mixture or video loader.
     cfg.datasets.vla_data.with_state = True
     cfg.datasets.vla_data.image_size = 224
-    if settings.video_frames != 8 or settings.action_horizon != 7:
-        raise ValueError('Initial transfer recipe preserves 8 frames / 7 actions and the checkpoint token vocabulary')
+    cfg.datasets.vla_data.action_horizon = horizon
     return cfg
 
 def build_model(cfg):

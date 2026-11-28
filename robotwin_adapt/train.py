@@ -14,6 +14,8 @@ from .checkpoint import load_transfer, sha256_file, save_model_snapshot
 from .data import EpisodeDataset, collate_examples, fit_statistics, read_preflight
 from .runtime import build_model, make_model_config, select_cuda_device
 from .warmstart import strict_model_warmstart
+from .precision import prepare_training_precision, assert_optimizer_precision
+from .training_options import loader_options, validate_execution_recipe, window_coverage, learning_rate_groups, nominal_sequence_timing
 import os
 import socket
 
@@ -26,6 +28,8 @@ def main():
     parser.add_argument('--benchmark-warmup', type=int, default=2, help='Exclude initial updates from benchmark timing')
     args = parser.parse_args()
     settings = OmegaConf.load(args.config)
+    execution_recipe = validate_execution_recipe(settings)
+    tail_padding = settings.get('tail_padding', 'drop')
     schedule_offset = settings.get('schedule_step_offset', 0)
     schedule_total_steps = settings.get('schedule_total_steps', settings.max_steps)
     if schedule_offset < 0 or schedule_total_steps < 1 or schedule_offset + settings.max_steps > schedule_total_steps:
@@ -45,9 +49,13 @@ def main():
         # Isolated output to avoid overwriting an existing run accidentally.
         output.mkdir(parents=True, exist_ok=False)
         stats = fit_statistics(settings.manifest, settings.video_frames, settings.action_horizon,
-                               settings.expected_train_tasks, progress=statistics_progress)
-        dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+                               settings.expected_train_tasks, progress=statistics_progress, tail_padding=tail_padding)
+        dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon,
+                                 settings.expected_train_tasks, tail_padding=tail_padding)
+        coverage = window_coverage(dataset)
         (output / 'preflight.json').write_text(json.dumps({'windows': len(dataset), 'statistics': stats,
+            'window_coverage': coverage, 'execution_recipe': execution_recipe,
+            'timing': nominal_sequence_timing(stats['contract'], settings.action_horizon, execution_recipe['execute_steps']),
             'manifest_sha256': sha256_file(settings.manifest),
             'episodes': [{'task': task, 'episode_id': episode_id, 'rows': rows}
                          for (task, episode_id), rows in dataset.episode_lengths.items()]}, indent=2))
@@ -63,31 +71,41 @@ def main():
     lengths = None
     if args.preflight_report:
         cached, lengths = read_preflight(args.preflight_report, settings.manifest,
-            settings.video_frames, settings.action_horizon, settings.expected_train_tasks)
+            settings.video_frames, settings.action_horizon, settings.expected_train_tasks, tail_padding=tail_padding)
         print(json.dumps({'phase': 'preflight_reused', 'windows': cached['windows'],
                           'report_sha256': sha256_file(args.preflight_report)}), flush=True)
     if accelerator.is_main_process:
         output.mkdir(parents=True, exist_ok=False)
         stats = cached['statistics'] if cached is not None else fit_statistics(settings.manifest,
-            settings.video_frames, settings.action_horizon, settings.expected_train_tasks, progress=statistics_progress)
+            settings.video_frames, settings.action_horizon, settings.expected_train_tasks,
+            progress=statistics_progress, tail_padding=tail_padding)
         (output / 'statistics.json').write_text(json.dumps(stats, indent=2))
         OmegaConf.save(settings, output / 'settings.yaml')
         (output / 'provenance.json').write_text(json.dumps({'manifest_sha256': sha256_file(settings.manifest),
             'upstream': 'ec907778b4af46a45742baf5ebfb2e055560346e',
             'initialization_only': True, 'human_demonstrations': False,
+            'execution_recipe': execution_recipe,
+            'timing': nominal_sequence_timing(stats['contract'], settings.action_horizon, execution_recipe['execute_steps']),
             'preflight_report_sha256': sha256_file(args.preflight_report) if args.preflight_report else None}, indent=2))
     accelerator.wait_for_everyone()
     stats = json.loads((output / 'statistics.json').read_text())
     dataset = EpisodeDataset(settings.manifest, stats, settings.video_frames, settings.action_horizon,
-                             settings.expected_train_tasks, episode_lengths=lengths)
-    loader = DataLoader(dataset, batch_size=settings.batch_size, shuffle=True, num_workers=settings.num_workers,
+                             settings.expected_train_tasks, episode_lengths=lengths, tail_padding=tail_padding)
+    coverage = window_coverage(dataset)
+    loader_kwargs = loader_options(settings)
+    loader = DataLoader(dataset, batch_size=settings.batch_size, shuffle=True,
                         collate_fn=collate_examples, drop_last=True,
-                        generator=torch.Generator().manual_seed(settings.seed) if args.benchmark_updates else None)
+                        generator=torch.Generator().manual_seed(settings.seed) if args.benchmark_updates else None,
+                        **loader_kwargs)
     if not len(loader):
         raise ValueError('Dataset smaller than one complete batch')
     cfg = make_model_config(settings)
     print(json.dumps({'phase': 'loading_model', 'windows': len(dataset)}), flush=True)
     model = build_model(cfg)
+    model.vj_encoder.requires_grad_(False)
+    parameter_dtype = settings.get('trainable_parameter_dtype', 'float32')
+    # Promote before transfer: FP32 checkpoint values must not round through BF16.
+    precision = prepare_training_precision(model, parameter_dtype)
     if settings.get('warmstart_model'):
         report = strict_model_warmstart(model, settings.warmstart_model,
             settings.warmstart_original_report,
@@ -106,7 +124,12 @@ def main():
     model.qwen_vl_interface.model.config.use_cache = False
     if accelerator.is_main_process:
         (output / 'model_config.json').write_text(json.dumps(OmegaConf.to_container(cfg, resolve=True), indent=2))
-    loaded = set(report.get('lr_group_loaded', report['loaded']))
+    loaded, lr_overrides = learning_rate_groups(report,
+        [name for name, param in model.named_parameters() if param.requires_grad],
+        settings.get('learning_rate_new_prefixes', []))
+    report['lr_group_loaded'] = sorted(loaded)
+    report['learning_rate_new_overrides'] = lr_overrides
+    (output / f'initialization-rank{accelerator.process_index}.json').write_text(json.dumps(report, indent=2))
     groups = []
     for is_loaded in (True, False):
         params = [param for key, param in model.named_parameters() if param.requires_grad and (key in loaded) == is_loaded]
@@ -115,6 +138,7 @@ def main():
                 'base_lr': settings.learning_rate_loaded if is_loaded else settings.learning_rate_new})
     optimizer = torch.optim.AdamW(groups, lr=settings.learning_rate_new,
         betas=(0.9, 0.95), weight_decay=settings.weight_decay)
+    assert_optimizer_precision(optimizer, parameter_dtype)
     assert not optimizer.state, 'Warmstart optimizer must start empty'
     runtime = dict(rank=accelerator.process_index, local_rank=accelerator.local_process_index,
         world_size=accelerator.num_processes, pid=os.getpid(), host=socket.gethostname(),
@@ -122,6 +146,8 @@ def main():
         device_uuid=str(torch.cuda.get_device_properties(torch.cuda.current_device()).uuid),
         batch_size_per_rank=settings.batch_size, gradient_accumulation_steps=settings.gradient_accumulation_steps,
         effective_batch=settings.batch_size*settings.gradient_accumulation_steps*accelerator.num_processes,
+        dataloader=loader_kwargs, execution_recipe=execution_recipe, window_coverage=coverage,
+        learning_rate_new_overrides=lr_overrides, training_precision=precision,
         optimizer_initial_state_entries=len(optimizer.state), optimizer_reinitialized=True,
         scheduler_reinitialized=True, initial_new_step=0, source_checkpoint_step=report.get('source_checkpoint_step'),
         schedule_step_offset=schedule_offset, schedule_total_steps=schedule_total_steps,
@@ -163,11 +189,15 @@ def main():
                 if not torch.isfinite(loss):
                     raise FloatingPointError('Non-finite training loss')
                 accelerator.backward(loss)
+                if step == 0:
+                    assert_optimizer_precision(optimizer, parameter_dtype)
                 if accelerator.sync_gradients:
                     gradient_norm = accelerator.clip_grad_norm_(model.parameters(), settings.max_grad_norm)
                     if not torch.isfinite(gradient_norm):
                         raise FloatingPointError('Non-finite training gradient norm')
                 optimizer.step()
+                if step == 0:
+                    assert_optimizer_precision(optimizer, parameter_dtype)
                 optimizer.zero_grad()
             if accelerator.sync_gradients and not accelerator.optimizer_step_was_skipped:
                 step += 1

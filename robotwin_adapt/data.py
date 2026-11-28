@@ -1,4 +1,4 @@
-"""Manifest-driven episodes: no tail padding, no held-out-task fitting."""
+"""Manifest-driven episodes with explicit tail handling and train-only statistics."""
 import json
 import hashlib
 from pathlib import Path
@@ -9,6 +9,40 @@ from .actions import encode_relative, encode_relative_windows, normalize, valida
 CAMERAS = ('cam_high', 'cam_left_wrist', 'cam_right_wrist')
 HELD_OUT = frozenset(('place_object_scale', 'stamp_seal', 'open_microwave',
     'move_stapler_pad', 'place_bread_basket', 'place_empty_cup', 'stack_blocks_three'))
+
+def validate_tail_padding(policy):
+    if policy not in ('drop', 'repeat_last'):
+        raise ValueError('tail_padding must be drop or repeat_last')
+    return policy
+
+def window_indices(length, starts, width, tail_padding='drop'):
+    """Index only one episode; True marks a repeated terminal frame/absolute target."""
+    validate_tail_padding(tail_padding)
+    if length < 1 or width < 1:
+        raise ValueError('A training sequence needs at least one real row')
+    indices = np.asarray(starts)[..., None] + np.arange(width)
+    if np.any(indices < 0):
+        raise ValueError('Window starts must be nonnegative')
+    padded = indices >= length
+    if tail_padding == 'drop' and padded.any():
+        raise ValueError('Incomplete drop window')
+    return np.minimum(indices, length-1), padded
+
+def padding_counts(lengths, frames, horizon, tail_padding='drop'):
+    """Counts match the actual training-window weighting, without materializing windows."""
+    validate_tail_padding(tail_padding)
+    result = dict(windows=0, action_padded_windows=0, action_padded_samples=0,
+                  video_padded_windows=0, video_padded_frames=0)
+    for length in lengths:
+        result['windows'] += len(valid_starts(length, frames, horizon, tail_padding))
+        if tail_padding == 'repeat_last':
+            for width, window_key, sample_key in (
+                    (horizon, 'action_padded_windows', 'action_padded_samples'),
+                    (frames, 'video_padded_windows', 'video_padded_frames')):
+                count = min(length, width-1)
+                result[window_key] += count
+                result[sample_key] += count*(2*width-count-1)//2
+    return result
 
 def read_manifest(path, expected_tasks=43, require_alignment_verified=True, resolve_paths=True):
     path = Path(path).resolve()
@@ -43,16 +77,18 @@ def read_manifest(path, expected_tasks=43, require_alignment_verified=True, reso
             entry['path'] = str(candidate)
     return document
 
-def read_preflight(report_path, manifest, frames=8, horizon=7, expected_tasks=43):
+def read_preflight(report_path, manifest, frames=8, horizon=7, expected_tasks=43, tail_padding='drop'):
     """Reuse validation metadata only for the exact manifest and window recipe."""
     report = json.loads(Path(report_path).read_text())
     if report.get('manifest_sha256') != hashlib.sha256(Path(manifest).read_bytes()).hexdigest():
         raise ValueError('Preflight manifest hash mismatch')
     document = read_manifest(manifest, expected_tasks, resolve_paths=False)
     stats = report['statistics']
+    validate_tail_padding(tail_padding)
     tasks = sorted({row['task'] for row in document['episodes']})
     if (stats.get('method') != 'mean_std' or stats.get('video_frames') != frames
         or stats.get('action_horizon') != horizon or stats['tasks'] != tasks
+        or stats.get('tail_padding', 'drop') != tail_padding
         or stats['contract'] != document['contract']):
         raise ValueError('Preflight recipe or data contract mismatch')
     rows = report['episodes']
@@ -61,9 +97,15 @@ def read_preflight(report_path, manifest, frames=8, horizon=7, expected_tasks=43
     if (len(lengths) != len(rows) or set(lengths) != expected
         or any(type(length) is not int or length < 1 for length in lengths.values())):
         raise ValueError('Preflight episode coverage mismatch')
-    windows = sum(len(valid_starts(length, frames, horizon)) for length in lengths.values())
+    counts = padding_counts(lengths.values(), frames, horizon, tail_padding)
+    windows = counts['windows']
     if windows < 1 or windows != report['windows'] or stats['state']['count'] != windows or stats['action']['count'] != windows*horizon:
         raise ValueError('Preflight sample counts mismatch')
+    if (tail_padding == 'repeat_last' and
+            (stats.get('padding_counts') != counts or stats.get('padded_action_supervision') != 'terminal_absolute_hold')):
+        raise ValueError('Preflight padding counts or supervision mismatch')
+    if 'padding_counts' in stats and stats['padding_counts'] != counts:
+        raise ValueError('Preflight padding counts mismatch')
     for name in ('state', 'action'):
         mean, std = np.asarray(stats[name]['mean']), np.asarray(stats[name]['std'])
         if mean.shape != (16,) or std.shape != (16,) or not np.isfinite(mean).all() or not np.isfinite(std).all() or np.any(std <= 0):
@@ -79,6 +121,8 @@ def load_episode(path):
         with np.load(path, allow_pickle=False) as source:
             data = {key: source[key] for key in keys}
     length = len(data['state'])
+    if length < 1:
+        raise ValueError('An episode must contain at least one real row')
     for key in ('state', 'action'):
         validate_eef(data[key])
         if data[key].shape != (length, 16):
@@ -91,18 +135,32 @@ def load_episode(path):
             raise ValueError(f'{camera} must be uint8 [N,H,W,3]')
     return data
 
-def valid_starts(length, video_frames, action_horizon):
-    # Complete windows only. action[t] is applied after obs[t].
+def valid_starts(length, video_frames, action_horizon, tail_padding='drop'):
+    # drop uses complete windows only; action[t] is applied after obs[t].
     if video_frames < 2 or action_horizon < 1:
         raise ValueError('Invalid horizon')
+    validate_tail_padding(tail_padding)
+    if tail_padding == 'repeat_last':
+        if length < 1:
+            raise ValueError('repeat_last needs a nonempty episode')
+        return range(length)
     return range(max(0, length - max(video_frames, action_horizon) + 1))
 
 class EpisodeDataset:
     def __init__(self, manifest, statistics, video_frames=8, action_horizon=7,
-                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None):
+                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None, tail_padding='drop'):
         self.manifest = read_manifest(manifest, expected_tasks)
         self.statistics = statistics
         self.frames, self.horizon = video_frames, action_horizon
+        self.tail_padding = validate_tail_padding(tail_padding)
+        if statistics.get('tail_padding', 'drop') != self.tail_padding:
+            raise ValueError('Dataset and statistics tail_padding policies differ')
+        if (self.tail_padding == 'repeat_last'
+                and statistics.get('padded_action_supervision') != 'terminal_absolute_hold'):
+            raise ValueError('Repeat-last statistics must include terminal absolute hold supervision')
+        if (statistics.get('video_frames', video_frames) != video_frames
+                or statistics.get('action_horizon', action_horizon) != action_horizon):
+            raise ValueError('Dataset and statistics window recipes differ')
         self.image_size, self.video_size = image_size, video_size
         self.index = []
         self.episode_lengths = {}
@@ -116,9 +174,13 @@ class EpisodeDataset:
             else:
                 length = episode_lengths[key]
             self.episode_lengths[key] = length
-            self.index.extend((episode, start) for start in valid_starts(length, self.frames, self.horizon))
+            self.index.extend((episode, start) for start in valid_starts(length, self.frames, self.horizon, self.tail_padding))
         if not self.index:
-            raise ValueError('No complete training windows')
+            raise ValueError('No training windows for the selected tail policy')
+        if 'padding_counts' in statistics:
+            expected_counts = padding_counts(self.episode_lengths.values(), self.frames, self.horizon, self.tail_padding)
+            if statistics['padding_counts'] != expected_counts:
+                raise ValueError('Dataset and statistics padding counts differ')
 
     def __len__(self):
         return len(self.index)
@@ -136,16 +198,21 @@ class EpisodeDataset:
                 raise ValueError('Episode length changed after preflight')
             self.cached_path = episode['path']
         data = self.cached_data
+        length = len(data['state'])
+        video_indices, video_padding_mask = window_indices(length, start, self.frames, self.tail_padding)
+        action_indices, action_padding_mask = window_indices(length, start, self.horizon, self.tail_padding)
         images, videos = [], []
         for camera in CAMERAS:
-            frames = data[camera][start:start+self.frames]
+            frames = data[camera][video_indices]
             images.append(Image.fromarray(frames[0]).resize((self.image_size, self.image_size)))
             videos.append(np.stack([np.asarray(Image.fromarray(frame).resize((self.video_size, self.video_size))) for frame in frames]))
         anchor = data['state'][start]
-        target = encode_relative(data['action'][start:start+self.horizon], anchor)
+        # Repeat the final absolute EEF target before relative encoding, preserving rotation and grippers.
+        target = encode_relative(data['action'][action_indices], anchor)
         return {'image': images, 'video': np.stack(videos), 'lang': episode['instruction'],
                 'state': normalize(anchor[None], self.statistics['state']),
-                'action': normalize(target, self.statistics['action'])}
+                'action': normalize(target, self.statistics['action']),
+                'action_padding_mask': action_padding_mask, 'video_padding_mask': video_padding_mask}
 
 def collate_examples(examples):
     return examples
@@ -172,18 +239,23 @@ class RunningMoments:
         std = np.sqrt(self.m2 / self.count)
         return {'mean': self.mean.tolist(), 'std': np.where(std < 1e-6, 1, std).tolist(), 'count': self.count}
 
-def fit_statistics(manifest, frames=8, horizon=7, expected_tasks=43, progress=None):
+def fit_statistics(manifest, frames=8, horizon=7, expected_tasks=43, progress=None, tail_padding='drop'):
+    validate_tail_padding(tail_padding)
     document = read_manifest(manifest, expected_tasks)
     state_moments, action_moments = RunningMoments(), RunningMoments()
+    lengths = []
     for episode_number, episode in enumerate(document['episodes'], 1):
         data = load_episode(episode['path'])
-        starts = np.arange(len(valid_starts(len(data['state']), frames, horizon)))
+        length = len(data['state'])
+        lengths.append(length)
+        starts = np.arange(len(valid_starts(length, frames, horizon, tail_padding)))
         # Preserve every overlapping window and its weighting, but batch the
         # SciPy rotations instead of making four Rotation calls per window.
         for begin in range(0, len(starts), 512):
             indices = starts[begin:begin+512]
             anchors = data['state'][indices]
-            targets = data['action'][indices[:, None] + np.arange(horizon)]
+            target_indices, _ = window_indices(length, indices, horizon, tail_padding)
+            targets = data['action'][target_indices]
             state_moments.add(anchors)
             action_moments.add(encode_relative_windows(targets, anchors))
         if progress is not None and (episode_number % 100 == 0 or episode_number == len(document['episodes'])):
@@ -191,4 +263,6 @@ def fit_statistics(manifest, frames=8, horizon=7, expected_tasks=43, progress=No
                       'state_samples': state_moments.count, 'action_samples': action_moments.count})
     return {'method': 'mean_std', 'state': state_moments.result(), 'action': action_moments.result(),
             'tasks': sorted({entry['task'] for entry in document['episodes']}),
-            'contract': document['contract'], 'video_frames': frames, 'action_horizon': horizon}
+            'contract': document['contract'], 'video_frames': frames, 'action_horizon': horizon,
+            'tail_padding': tail_padding, 'padding_counts': padding_counts(lengths, frames, horizon, tail_padding),
+            'padded_action_supervision': 'terminal_absolute_hold' if tail_padding == 'repeat_last' else 'none'}

@@ -1,5 +1,29 @@
 """Multi-view aggregation with raw-frame-prefix causal context."""
 import torch
+import torch.nn.functional as F
+
+
+def world_prediction_loss(prediction, target, video_padding_masks=None):
+    """Mean sample loss; any synthetic video frame disables that sample's WM loss.
+
+    The target encoder attends across its complete clip, so even an apparently
+    real tubelet can contain information from repeated padding frames. A clip
+    with any padding therefore contributes graph-connected zero. Other clips
+    keep their original L1 loss; the batch denominator remains the sample count.
+    """
+    if video_padding_masks is None:
+        return F.l1_loss(prediction, target, reduction='mean')
+    padding = torch.as_tensor(video_padding_masks, device=prediction.device)
+    if (padding.dtype != torch.bool or padding.ndim != 2 or padding.shape[1] < 1
+            or prediction.ndim < 2 or prediction.shape != target.shape
+            or prediction.shape[0] != padding.shape[0] or prediction.shape[0] < 1):
+        raise ValueError('Require matching prediction/target tensors and boolean video padding mask [B,T]')
+    real = (~padding.any(dim=1)).reshape(prediction.shape[0], *([1] * (prediction.ndim - 1)))
+    # Select before computing L1 so invalid padded entries cannot cause 0*NaN.
+    valid_prediction = torch.where(real, prediction, torch.zeros_like(prediction))
+    valid_target = torch.where(real, target, torch.zeros_like(target))
+    errors = F.l1_loss(valid_prediction, valid_target, reduction='none')
+    return errors.reshape(prediction.shape[0], -1).mean(dim=1).mean()
 
 def merge_views(encoded, batch, views, temporal):
     if encoded.ndim != 3 or encoded.shape[0] != batch * views or encoded.shape[1] % temporal:

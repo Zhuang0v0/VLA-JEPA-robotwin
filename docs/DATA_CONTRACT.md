@@ -54,7 +54,9 @@ fps20仅示例，必须填实际控制频率。alignment_verified=true表示已�
 
 动作相对窗口首状态编码，部署相对重规划当前状态解码。一个chunk执行多步时沿用原anchor，不能每步更换anchor再重复解码。默认重规划每次执行1步。
 
-统计量为所有完整训练窗口的流式mean/std；零方差std置1。它不同于Zero-WAM quantile规范，不能直接复用旧统计量。尾部不足完整窗口直接丢弃，不做无mask的padding监督。
+旧H7配方默认只使用完整窗口，统计量为这些窗口的流式mean/std；零方差std置1。它不同于Zero-WAM quantile规范，不能直接复用旧统计量。
+
+H50/K32配方按用户要求显式启用`tail_padding: repeat_last`：每个真实起点均保留，视频和绝对EEF目标在当前轨迹内重复尾帧/末目标至指定长度，再以窗口首状态统一编码动作。人工保持目标参与动作loss及对应mean/std拟合，padding mask和`terminal_absolute_hold`统计元数据明确区分人工目标与真实未来。含任何视频补帧的样本不参与世界模型辅助loss。丢尾与重复尾帧的统计、预检不能混用，详见[H50/K32说明](H50_EXEC32_PREPARATION.md)。
 
 ## 已发布 HumanGen RoboTwin 的转换
 
