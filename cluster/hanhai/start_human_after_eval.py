@@ -18,7 +18,7 @@ import time
 import traceback
 
 ROOT = Path('/home/dengjjgroup/zhuangxy/vlajepa_context_scaling')
-EXPERIMENT = ROOT / 'experiments/20261128_k50h32_human_condition'
+EXPERIMENT = ROOT / 'experiments/20261128_k50h32_human_condition/optimized_20261128'
 CODE = EXPERIMENT / 'code'
 EVALUATION = ROOT / 'robotwin_eval/20261128_h50k32_step60000_full50'
 CONFIG = CODE / 'configs/human_native_12fps_formal.yaml'
@@ -35,7 +35,9 @@ UUIDS = ('GPU-e112b90e-4f5e-c4e5-68e8-c16a8d814a7f', 'GPU-88ea1303-f689-5302-676
 REQUIRED_CODE = {'cluster/hanhai/start_human_after_eval.py', 'robotwin_adapt/human_train.py',
     'robotwin_adapt/human_demo.py', 'robotwin_adapt/human_inputs.py', 'robotwin_adapt/human_eval.py',
     'robotwin_adapt/data.py', 'robotwin_adapt/runtime.py', 'robotwin_adapt/policy.py',
-    'starVLA/model/framework/VLA_JEPA.py', 'starVLA/model/modules/vlm/QWen3.py'}
+    'starVLA/model/framework/VLA_JEPA.py', 'starVLA/model/modules/vlm/QWen3.py',
+    'robotwin_adapt/human_prefetch.py', 'robotwin_adapt/qwen_inputs.py',
+    'robotwin_adapt/task_sampling.py'}
 GAP_POLICY = 'finished_with_infrastructure_gaps'
 PINNED_MISSING_SCENES = [
     dict(group='seen', task='place_fan', seed=0, episode_seed=900007),
@@ -314,7 +316,7 @@ def training_command():
     # srun launches one torchrun parent with all eight GPUs from the existing allocation.
     return ['srun', '--jobid=' + JOB, '--overlap', '--exact', '--nodes=1', '--ntasks=1',
         '--cpus-per-task=64', '--cpu-bind=none', '--gres=gpu:a100:8', '--nodelist=' + NODE,
-        '--job-name=human-native12-formal', '/usr/bin/env', 'CUDA_VISIBLE_DEVICES=' + ','.join(UUIDS),
+        '--job-name=human-native12-balanced-opt', '/usr/bin/env', 'CUDA_VISIBLE_DEVICES=' + ','.join(UUIDS),
         'OMP_NUM_THREADS=2', 'MKL_NUM_THREADS=2', 'OPENBLAS_NUM_THREADS=2',
         'TOKENIZERS_PARALLELISM=false', 'PYTHONDONTWRITEBYTECODE=1', 'HF_HUB_OFFLINE=1',
         'TRANSFORMERS_OFFLINE=1', str(PYTHON), '-u', '-m', 'torch.distributed.run',

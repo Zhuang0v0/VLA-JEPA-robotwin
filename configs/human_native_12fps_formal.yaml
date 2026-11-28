@@ -1,12 +1,12 @@
-# Formal human-demo adaptation; explicitly authorized after the evaluation ended.
+# Optimized task-balanced human-demo retraining from the robot-only 60000-step model.
 # 15000 NEW updates from the robot-only 60000-step model; fresh optimizer/RNG.
 seed: 42
 manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json
 source_run: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run
 source_checkpoint: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run/checkpoints/step-60000/model.pt
 source_checkpoint_sha256: c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835
-experiment_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition
-output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/runs/native_video_12fps_formal_15000updates
+experiment_root: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/optimized_20261128
+output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/experiments/20261128_k50h32_human_condition/optimized_20261128/runs/native_video_balanced_workers2_15000updates
 human_mode: native_video
 human_fps: 12
 human_pairs: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/icl_pair_rgb_20261125/train_pairs.jsonl
@@ -31,8 +31,14 @@ batch_size: 1
 gradient_accumulation_steps: 10
 expected_world_size: 8
 expected_effective_batch: 80
-num_workers: 0
-pin_memory: false
+num_workers: 2
+human_preprocess_in_workers: true
+task_sampling: balanced
+multiprocessing_context: spawn
+persistent_workers: true
+prefetch_factor: 1
+human_worker_threads: 1
+pin_memory: true
 gradient_checkpointing: true
 # All parameters are loaded, so use the former loaded-parameter learning rate.
 learning_rate: 0.000002

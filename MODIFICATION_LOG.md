@@ -119,3 +119,20 @@
 - 16:41启动，复用Slurm步骤 `1355803.3413`、节点 `gnode05`，启动监督PID `3552659`；运行目录 `runs/native_video_12fps_formal_15000updates`，输出日志 `logs/formal_training.log`，启动监督日志 `logs/formal_training_gate.log`。
 - 已实际完成首次优化器更新，八个rank全部严格初始化成功；step1 total loss=3.6973534，action loss=3.5601942，已加权WM loss=0.1371592，warmup LR=2e-9，rank0峰值已分配显存55.90GiB。首步58.58秒包含首次运行开销，不能据此断言稳定吞吐。
 - 保存的运行设置已核验 `validation_manifest=null`、`validation_every=0`、`save_every=1000`、`keep_recent_checkpoints=1`；训练目录未产生validation文件。首次权重将在新更新step1000发布，此时尚未到达保存点。
+
+## 2026-11-28：停止旧训练，优化预取与输出并加入任务平衡
+
+- 按用户授权，旧训练于19:11在164次新更新后停止，Slurm步骤 `1355803.3413` 已退出，八卡allocation `1355803` 保留。旧日志、设置、代码保留；旧run尚未到1000步，未产生权重快照。
+- 用户进一步明确从原机器人60000步权重重新训练；新run仍严格绑定 `c8834fe334101fa93e0522392628fdd92e9be85abd9f0efef244bf3cb6b64835`，不使用旧164步的未保存参数，不继承优化器或RNG。
+- 新代码与运行根目录为原实验下 `optimized_20261128/`；新分支 `codex/human-prefetch-balanced-20261128`。原停止训练使用的代码目录未覆盖。
+- 新增 `robotwin_adapt/qwen_inputs.py`：训练、推理与worker共用CPU输入构建，严格保持prompt、特殊token注册顺序、时间metadata、完整12Hz＋末帧、机器人观测及标签的含义。
+- 新增 `robotwin_adapt/human_prefetch.py`：spawn worker内惰性创建原生processor，完成整套CPU预处理；跨进程仅发送处理好的CPU tensor、机器人标签和精简示范元数据，原始人类RGB/时间数组不进入主训练进程。worker仅使用CPU。
+- `human_train.py` 接收预构建输入，记录主进程 `input_wait_seconds` 与后台 `worker_preprocess_seconds`；后者可以与GPU重叠，不能直接从更新耗时相减。使用persistent worker、prefetch_factor=1，现场确认/dev/shm约504GiB可用。
+- native human、无文本labels且只读取隐藏特征的Qwen前向设置 `logits_to_keep=1`，去掉无用的全序列词表输出；基线与有labels的CE路径保留原语义。
+- 新增 `task_sampling.py`：先等概率选择43个训练任务，再在该任务中均匀抽取有效窗口，有放回。任务概率均为1/43；有限batch不强制每任务次数相同。固定seed/epoch的全局流仅由Accelerate分片一次，epoch长度向完整有效batch80取整；写入task_sampling.json与lineage。
+- Zero-WAM核查来源固定commit `08e2c4ae41e2b63573a299825cebe6753481407c`。公开RoboTwin单源路径实际为任务窗口拼接后普通DistributedSampler，多源采样器平衡的是source。本实现是用户要求的显式任务平衡适配，不声称原样复用该公开RoboTwin sampler。来源：[train.py](https://github.com/robbyant-research/Zero-WAM/blob/08e2c4ae41e2b63573a299825cebe6753481407c/wan_va/train.py#L341-L364)、[dataset_mixture.py](https://github.com/robbyant-research/Zero-WAM/blob/08e2c4ae41e2b63573a299825cebe6753481407c/wan_va/dataset/dataset_mixture.py#L57-L139)。
+- 远端模型环境147项测试全部通过，无跳过；包含真实双spawn worker、Accelerate八rank分片重构、tiny-Qwen keep0/keep1隐藏特征和梯度完全一致，以及原50步监督/padding回归。
+- 接下来在同一八卡allocation分别用workers2和4短训练4次更新，使用隔离benchmark输出；每次仍从60000步初始化、不做评测。正式训练会再次从60000步开始，而不是从benchmark权重继续。
+- 八卡短训均已通过。剔除首步启动开销，workers2的后3步均值35.652秒、前台取数等待0.148秒/更新；workers4为35.741秒、等待0.152秒。两者峰值allocated约61.0GiB，4个worker没有带来可辨认收益，正式选每卡2个worker。
+- 与旧run最近30步53.63秒观测相比，新短训约35.65秒，更新时间缩短约33.5%、吞吐约1.50倍；采样规则也按用户要求改变，这不是算法效果的严格A/B评测。后台processor仍有约12.5秒/更新的CPU工作，但已经与GPU计算重叠，不能把该数值当成前台等待。
+- 最终配置：`human_preprocess_in_workers=true`、`num_workers=2`、spawn/persistent/prefetch1、`human_worker_threads=1`、pin_memory=true、task_sampling=balanced；15000次新更新、有效batch80、LR2e-6/warmup1000、每1000步仅保留最新正式权重，训练内评测关闭。

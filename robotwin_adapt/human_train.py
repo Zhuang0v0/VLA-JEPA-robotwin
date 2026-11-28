@@ -81,6 +81,12 @@ def validate_settings(settings):
             raise ValueError('validation_seed must be a nonnegative integer')
     elif settings.get('validation_every') not in (None, 0):
         raise ValueError('validation_every requires a separate validation_manifest')
+    if type(settings.get('human_preprocess_in_workers', False)) is not bool:
+        raise ValueError('human_preprocess_in_workers must be a boolean')
+    if type(settings.get('human_worker_threads', 1)) is not int or settings.get('human_worker_threads', 1) < 1:
+        raise ValueError('human_worker_threads must be a positive integer')
+    from .training_options import loader_options
+    loader_options(settings)
     return dict(predicted_action_horizon=50, execute_steps=32, world_video_frames=8,
                 world_context='causal_prefix', wm_loss_weight=0.1,
                 tail_padding='repeat_last', padding_supervision='repeat_last_hold_target',
@@ -322,7 +328,9 @@ def compact_human_input_audit(audit, examples):
         for key in ('source_frame_count', 'sampled_frames', 'processor_frames', 'input_tokens', 'video_visual_tokens'):
             entry[key] = count(row, key, 1)
         entry['temporal_padding_frames'] = count(row, 'temporal_padding_frames')
-        if (entry['sampled_frames'] != len(demo.get('frames', ()))
+        sampled_frames = (count(demo, 'sampled_frames', 2) if demo.get('preprocessed') is True
+                          else len(demo.get('frames', ())))
+        if (entry['sampled_frames'] != sampled_frames
                 or entry['source_frame_count'] != count(demo, 'source_frame_count', 1)):
             raise ValueError('Human input audit frame counts differ from the current dataset sample')
         if (entry['processor_frames'] != entry['sampled_frames'] + entry['temporal_padding_frames']
@@ -400,16 +408,27 @@ def train(settings, cached, lengths, store, preflight):
     dataset = EpisodeDataset(settings['manifest'], cached['statistics'], 8, 50,
         settings['expected_train_tasks'], episode_lengths=lengths, tail_padding='repeat_last', human_store=store)
     coverage = window_coverage(dataset)
-    loader = DataLoader(dataset, batch_size=settings['batch_size'], shuffle=True,
-        collate_fn=collate_examples, drop_last=True,
-        generator=torch.Generator().manual_seed(settings.get('seed', 42)), **loader_options(settings))
-    if not len(loader):
-        raise ValueError('Dataset has no complete batch')
     cfg = make_model_config(OmegaConf.create(settings))
     human_config = human_condition_config(settings)
     human_config.update(pair_manifest_sha256=preflight['human_pairs_sha256'],
                         sampling_version=preflight['human_sampling_version'])
     cfg.framework.human_condition = OmegaConf.create(human_config)
+    collator = collate_examples
+    if settings.get('human_preprocess_in_workers', False):
+        from .human_prefetch import HumanPrefetchCollator
+        collator = HumanPrefetchCollator(OmegaConf.to_container(cfg, resolve=True),
+            worker_threads=settings.get('human_worker_threads', 1))
+    from .task_sampling import make_task_sampler
+    sampler = make_task_sampler(dataset, settings)
+    sampling_report = sampler.report() if sampler is not None else dict(mode='window_uniform',
+        rank_sharding='Accelerate DataLoader sharding only', epoch_samples=len(dataset))
+    if accelerator.is_main_process:
+        _write_json(output / 'task_sampling.json', sampling_report)
+    loader = DataLoader(dataset, batch_size=settings['batch_size'], shuffle=sampler is None, sampler=sampler,
+        collate_fn=collator, drop_last=True,
+        generator=torch.Generator().manual_seed(settings.get('seed', 42)), **loader_options(settings))
+    if not len(loader):
+        raise ValueError('Dataset has no complete batch')
     model = build_model(cfg)
     model.vj_encoder.requires_grad_(False)
     precision = prepare_training_precision(model, 'float32')
@@ -426,7 +445,10 @@ def train(settings, cached, lengths, store, preflight):
     lineage = dict(kind='independent_human_condition_model_only_initialization', **initialization,
                    source_run=settings['source_run'], source_binding=preflight,
                    training_precision=precision, effective_batch=effective_batch,
-                   window_coverage=coverage, seed=settings.get('seed', 42))
+                   window_coverage=coverage, task_sampling=sampling_report, seed=settings.get('seed', 42),
+                   input_pipeline=dict(cpu_preprocessing_in_workers=settings.get('human_preprocess_in_workers', False),
+                       num_workers=settings.get('num_workers', 0), worker_threads=settings.get('human_worker_threads', 1),
+                       prefetch_factor=settings.get('prefetch_factor', 1)))
     if accelerator.is_main_process:
         _write_json(output / 'model_config.json', OmegaConf.to_container(cfg, resolve=True))
         _write_json(output / 'lineage.json', lineage)
@@ -462,20 +484,31 @@ def train(settings, cached, lengths, store, preflight):
     step = epoch = 0
     totals = torch.zeros(3, dtype=torch.float64, device=accelerator.device)
     micro_count = microbatch_index = 0
+    input_wait_seconds = worker_preprocess_seconds = 0.0
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
-    started = updated = time.monotonic()
+    started = updated = input_finished = time.monotonic()
     while step < settings['max_steps']:
+        if sampler is not None:
+            sampler.set_epoch(epoch)
         if hasattr(loader, 'set_epoch'):
             loader.set_epoch(epoch)
-        for examples in loader:
+        for batch in loader:
+            input_wait_seconds += time.monotonic() - input_finished
+            prepared = {}
+            if settings.get('human_preprocess_in_workers', False):
+                from .human_prefetch import unpack_prefetched_batch
+                examples, prepared = unpack_prefetched_batch(batch)
+                worker_preprocess_seconds += float(batch['worker_preprocess_seconds'])
+            else:
+                examples = batch
             with accelerator.accumulate(model):
                 progress = step / settings['max_steps']
                 factor = min((step + 1) / max(settings.get('warmup_steps', 100), 1), 1)
                 factor *= 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress))
                 for group in optimizer.param_groups:
                     group['lr'] = settings['learning_rate'] * factor
-                losses = model(examples=examples)
+                losses = model(examples=examples, **prepared)
                 microbatch_index += 1
                 unwrapped = accelerator.unwrap_model(model)
                 record_human_input_audit(output,
@@ -497,10 +530,13 @@ def train(settings, cached, lengths, store, preflight):
                 assert_optimizer_precision(optimizer, 'float32')
                 optimizer.zero_grad()
             if not accelerator.sync_gradients:
+                input_finished = time.monotonic()
                 continue
             if accelerator.optimizer_step_was_skipped:
                 totals.zero_()
                 micro_count = 0
+                input_wait_seconds = worker_preprocess_seconds = 0.0
+                input_finished = time.monotonic()
                 continue
             step += 1
             torch.cuda.synchronize()
@@ -510,6 +546,8 @@ def train(settings, cached, lengths, store, preflight):
                 action_loss=measured[1], wm_loss=measured[2], wm_loss_weight=0.1,
                 update_seconds=now-updated, elapsed_seconds=now-started,
                 gradient_norm=float(gradient_norm), learning_rate=optimizer.param_groups[0]['lr'],
+                input_wait_seconds=input_wait_seconds,
+                worker_preprocess_seconds=worker_preprocess_seconds,
                 peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
                 peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3,
                 rank=accelerator.process_index, world_size=accelerator.num_processes)
@@ -521,6 +559,7 @@ def train(settings, cached, lengths, store, preflight):
                 print(json.dumps(metrics), flush=True)
             totals.zero_()
             micro_count = 0
+            input_wait_seconds = worker_preprocess_seconds = 0.0
             if settings.get('validation_manifest') is not None and (
                     step % settings.get('validation_every', 500) == 0 or step == settings['max_steps']):
                 validate(step)
@@ -536,7 +575,7 @@ def train(settings, cached, lengths, store, preflight):
                 del state
                 accelerator.wait_for_everyone()
             torch.cuda.synchronize()
-            updated = time.monotonic()
+            updated = input_finished = time.monotonic()
             torch.cuda.reset_peak_memory_stats()
             if step >= settings['max_steps']:
                 break

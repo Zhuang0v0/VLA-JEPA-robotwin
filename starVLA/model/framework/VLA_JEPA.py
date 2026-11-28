@@ -162,6 +162,8 @@ class VLA_JEPA(baseframework):
     def forward(
         self,
         examples: List[dict] = None,
+        prebuilt_qwen_inputs=None,
+        human_input_audit=None,
         **kwargs,
     ) -> Tuple:
         """
@@ -186,7 +188,27 @@ class VLA_JEPA(baseframework):
                 raise ValueError('Video padding masks must cover every frame of each clip')
 
         # Step 1: QWenVL input format
-        if actions is not None:
+        if prebuilt_qwen_inputs is not None:
+            if not human_inputs or human_input_audit is None:
+                raise ValueError('Prebuilt Qwen inputs require an explicit native human condition and audit')
+            from robotwin_adapt.qwen_inputs import validate_prebuilt_human_inputs
+            replacements = {"{actions}": self.replace_prompt}
+            if actions is not None:
+                replacements["{e_actions}"] = self.embodied_replace_prompt
+            prompt_data = self.config.datasets.vla_data if actions is not None else self.config.datasets.video_data
+            validate_prebuilt_human_inputs(prebuilt_qwen_inputs, human_input_audit, examples,
+                prompt_replace_dict=replacements, prompt_template=prompt_data.get("CoT_prompt", ""))
+            expected_tokens = {'action': self.action_token_ids, 'embodied': self.embodied_action_token_id}
+            if human_input_audit.get('worker_special_token_ids') != expected_tokens:
+                raise ValueError('Worker tokenizer action/embodied token IDs differ from the loaded model')
+            budget = self.config.framework.get('human_condition', {}).get('max_input_tokens', 32768)
+            if human_input_audit.get('max_input_tokens') != budget:
+                raise ValueError('Worker input budget differs from the loaded model')
+            self.qwen_vl_interface.last_human_input_audit = human_input_audit
+            qwen_inputs = self.qwen_vl_interface.move_prebuilt_inputs(prebuilt_qwen_inputs)
+        elif human_input_audit is not None:
+            raise ValueError('A prebuilt audit without Qwen inputs is invalid')
+        elif actions is not None:
             qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
                 images=batch_images,
                 **human_inputs,

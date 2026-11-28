@@ -79,6 +79,8 @@ class _QWen3_VL_Interface(nn.Module):
         Forward pass delegating to underlying Qwen2.5-VL backbone.
         """
 
+        from robotwin_adapt.qwen_inputs import hidden_only_forward_kwargs
+        kwargs = hidden_only_forward_kwargs(self.config, kwargs)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             outputs = self.model(
                 **kwargs,
@@ -110,88 +112,18 @@ class _QWen3_VL_Interface(nn.Module):
         Follow Oficial Qwen3-VL Instruct format: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
         """
 
-        # Create messages: one message per sample
-        messages = []
-        assert len(images) == len(instructions), "Images and instructions must have the same length"
-        self.last_human_input_audit = None
-        if human_demos is not None:
-            from robotwin_adapt.human_inputs import validate_human_demos, human_demo_prefix, process_human_inputs
-            human_demos = validate_human_demos(human_demos, len(images))
-        for sample_index, (imgs, instruction) in enumerate(zip(images, instructions)):
-            content = [{"type": "image", "image": img} for img in imgs]
-            if human_demos is not None:
-                content = human_demo_prefix(human_demos[sample_index]) + content
-
-            if prompt_template is None:
-                if "CoT_prompt" in self.config.datasets.vla_data:  # If using a grounding prompt to task
-                    CoT_prompt = self.config.datasets.vla_data.get("CoT_prompt", "")
-                    prompt = CoT_prompt.replace("{instruction}", instruction)
-                    if prompt_replace_dict is not None:
-                        for k, v in prompt_replace_dict.items():
-                            prompt = prompt.replace(k, v)
-                else:
-                    prompt = instruction
-            else:
-                prompt = prompt_template.replace("{instruction}", instruction)
-                if prompt_replace_dict is not None:
-                    for k, v in prompt_replace_dict.items():
-                        prompt = prompt.replace(k, v)
-
-            content.append({"type": "text", "text": prompt})
-            msg = [{"role": "user", "content": content}]
-            #print(msg)
-            #exit()
-
-            if solutions is not None:
-                solution = solutions[len(messages)]
-                msg.append({"role": "assistant", "content": [{"type": "text", "text": solution}]})
-            messages.append(msg)
-
-        # Preparation for inference
-
-        if human_demos is None:
-            batch_inputs = self.processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            padding=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt"
-            )
-        else:
-            human_config = self.config.framework.get("human_condition", {})
-            batch_inputs, self.last_human_input_audit = process_human_inputs(
-                self.processor, messages, images, human_demos,
-                max_input_tokens=human_config.get("max_input_tokens", 32768))
-
-        #for k, v in batch_inputs.items():
-        #    print(k, v.shape if isinstance(v, torch.Tensor) else v)
-        #exit()
-
-        # if solutions, mask out the solution tokens in labels
-        if solutions is not None: #  here only for fast_tokenizer now. 
-            action_token_min = _ACTION_TOKEN_MIN # how can we know this range? --> we has other way for this, but is slower see qwenhelix branch
-            action_token_max = _ACTION_TOKEN_MAX # here only for fast_tokenizer, see starVLA/model/modules/vlm/tools/add_qwen_special_tokens/README.md
-            labels = batch_inputs['input_ids'].clone()
-            # For each sequence in the batch, find the first occurrence of an action token.
-            for i in range(labels.size(0)):
-                seq = labels[i]
-                # Create a mask for tokens within the action token range.
-                mask_seq = (seq >= action_token_min) & (seq <= action_token_max)
-                nonzero_indices = torch.nonzero(mask_seq, as_tuple=False)
-                if nonzero_indices.numel() > 0:
-                    first_action_index = nonzero_indices[0].item()
-                    # Mask out all tokens before the first action token.
-                    seq[:first_action_index] = IGNORE_INDEX
-                else:
-                    # If no action token is found, mask the entire sequence.
-                    seq[:] = IGNORE_INDEX
-                    RuntimeWarning (f"action token are on in yout tokenizer, plz see starVLA/model/modules/vlm/tools/add_qwen_special_tokens/README.md.")
-            
-            labels[labels == self.processor.tokenizer.pad_token_id] = -100 ## mask out pad tokens as well
-            batch_inputs['labels'] = labels
-
+        from robotwin_adapt.qwen_inputs import build_qwenvl_inputs_cpu
+        batch_inputs, self.last_human_input_audit = build_qwenvl_inputs_cpu(
+            self.processor, self.config, images, instructions, solutions=solutions,
+            prompt_replace_dict=prompt_replace_dict, prompt_template=prompt_template,
+            human_demos=human_demos)
         return batch_inputs.to(self.model.device)
+
+    def move_prebuilt_inputs(self, inputs):
+        """Move worker-built tensors once; CPU metadata never reaches Qwen."""
+        if not all(torch.is_tensor(value) for value in inputs.values()):
+            raise ValueError('Prebuilt Qwen model inputs must contain tensors only')
+        return {key: value.to(self.model.device, non_blocking=True) for key, value in inputs.items()}
 
 
 

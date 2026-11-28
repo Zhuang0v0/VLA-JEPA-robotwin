@@ -8,15 +8,15 @@
 
 ```bash
 ROOT=/home/dengjjgroup/zhuangxy/vlajepa_context_scaling
-EXPERIMENT="$ROOT/experiments/20261128_k50h32_human_condition"
+EXPERIMENT="$ROOT/experiments/20261128_k50h32_human_condition/optimized_20261128"
 CODE="$EXPERIMENT/code"
 MODEL_PY="$ROOT/eval/envs/model/bin/python"
-CONFIG="$CODE/configs/human_native_12fps.yaml"
+CONFIG="$CODE/configs/human_native_12fps_formal.yaml"
 ROBOT_PREFLIGHT="$ROOT/robotwin_validation/h50_k32_stage_a_20261125_8gpu/preflight_train/preflight.json"
 cd "$CODE"
 ```
 
-`configs/human_native_12fps.yaml` 是本实验绑定配置；通用模板为 `configs/robotwin_h50_exec32_human.yaml.example`。模板中的 `REPLACE_...` 不能直接运行。本次绑定来源为：
+`configs/human_native_12fps_formal.yaml` 是当前八卡正式配置；`human_native_12fps.yaml` 是早期单卡验证配置，通用模板为 `robotwin_h50_exec32_human.yaml.example`。模板中的 `REPLACE_...` 不能直接运行。本次绑定来源为：
 
 - `source_run`：`ROOT/robotwin_training/20261127_h50_k32_warmstart45000_to60000/run`。
 - `source_checkpoint`：上述目录的 `checkpoints/step-60000/model.pt`。
@@ -54,17 +54,15 @@ VLAJEPA_QWEN_PROCESSOR_PATH="$ROOT/models/Qwen3-VL-2B-Instruct" \
 
 最后一条在本地已有 Qwen processor 文件上检查原生视频处理，不下载模型权重。单元测试和 processor 检查不代替完整模型的真实前向、反向、显存与吞吐检查。
 
-本次完整模型已通过一条真实样本的严格载入、前向和反向：1617 个 key 全载入，人类 61 个真实采样帧对应 processor 62 帧、12671 个输入 token，动作输出为 `[1,50,16]`，峰值 allocated 显存约 27.93 GiB。Qwen、动作头和预测器有有限非零梯度，冻结 teacher 无梯度；完成的优化器更新数为 0。它证明该样本的线路可运行，不代表所有示范长度或更大 batch 的容量均已验证。
+早期单样本验证已通过1617个key严格载入、真实前向和反向：人类61帧对应processor62帧、12671个输入token、动作输出 `[1,50,16]`；该次测试未执行优化器更新。当前八卡性能测试和正式重训结果另记于 `MODIFICATION_LOG.md` 与实验 `audit/`，不能把这条早期27.93GiB反向结果当作含Adam/DDP的正式训练容量。
 
 ## 训练命令与日志
 
-下面是实际训练入口，执行会开始优化器更新。应在已经核验、分配给本实验的计算节点/GPU 上运行。该命令不申请资源，也不复用历史作业号。`VLAJEPA_GPU_UUID` 必须设置为当前核验的完整 GPU UUID；此单进程命令要求配置里的 `expected_world_size: 1` 和相应有效 batch 一致。
+当前正式八卡使用固定启动器及已核验的配置/代码SHA绑定，复用现有allocation；启动后会执行优化器更新。运行中的新输出不允许重复启动，claim存在时也不自动重启。
 
 ```bash
-CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" \
-OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
-"$MODEL_PY" -m robotwin_adapt.human_train \
-  --config "$CONFIG" --preflight-report "$ROBOT_PREFLIGHT"
+"$MODEL_PY" "$CODE/cluster/hanhai/start_human_after_eval.py" --check-only
+"$MODEL_PY" "$CODE/cluster/hanhai/start_human_after_eval.py" --poll-seconds 15
 ```
 
 先用独立的短测配置验证容量时，显式把 `max_steps` 设为短测更新数、`save_every` 设为对应间隔，并使用新的 `output`。入口没有自动降 batch、降 FPS 或续训的行为。模板的保守 batch 设置不构成与原八卡有效 batch 80 的公平性能对照；正式对照还需统一初始化、数据、有效 batch、优化预算等设置。
@@ -139,6 +137,12 @@ CUDA_VISIBLE_DEVICES="${VLAJEPA_GPU_UUID:?set the currently verified GPU UUID}" 
 ## 正式训练配置与评测结束门控
 
 正式配置为 `configs/human_native_12fps_formal.yaml`：八卡、每卡 batch=1、累积10次、有效 batch=80，从60000步机器人模型严格初始化后新增15000次更新，LR=2e-6，warmup=1000。跨 epoch 保持完整累积；所有参数已加载，因此没有旧阶段 position_embedding 的特殊新参数学习率。每1000步原子保存新权重后清理旧权重，仅保留最新一份，仍为 model-only。
+
+性能版设 `human_preprocess_in_workers: true`，在spawn worker内完成完整Qwen CPU预处理，主进程验证输入与audit绑定后直接送GPU；人类原始RGB不经过IPC，processor不在主进程重复执行。同八卡短训中workers2/4分别约35.65/35.74秒/更新，因此正式使用 `num_workers: 2`、persistent worker、prefetch_factor=1；后台 `worker_preprocess_seconds` 可与GPU重叠，实际前台等待看 `input_wait_seconds`。
+
+`task_sampling: balanced` 表示先等概率选43个训练任务，再在任务中均匀抽有效窗口、有放回；每任务概率1/43，有限batch不强制同数。固定seed/epoch生成全局流，仅由Accelerate分片一次；规则和概率保存于task_sampling.json。Zero-WAM公开RoboTwin单源路径实际使用拼接后的普通DistributedSampler，本版本是用户明确要求的任务平衡适配，不声称原样复用其公开单源sampler。
+
+native human hidden-only路径设置 `logits_to_keep=1`，保留动作使用的隐藏特征；有文本labels的CE及无human基线路径保留原输出语义。真实tiny-Qwen测试核对了最后隐藏特征与hidden-loss梯度的一致性。
 
 按用户最新指令，`validation_manifest: null`、`validation_every: 0` 完全关闭训练期验证，包括第0步、周期和末步。代码中的固定验证能力仍可供未来独立实验启用，当前正式训练不调用它。训练 loss 仍正常记录，它是训练批次的优化指标。正式阶段不是与原60000步模型等训练预算的消融结果。
 
