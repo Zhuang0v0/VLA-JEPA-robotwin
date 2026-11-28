@@ -163,3 +163,7 @@
 - 最终对照八rank均值32.816秒/更新，最慢rank32.824秒，最高allocated70.726GiB、reserved72.053GiB。相对基线最慢rank，吞吐约1.089倍，更新时间缩短约8.18%。这是四步短测，不能声称已经证明15000步全程稳定或动作效果不变。
 - 正式选择batch2/累积5、有效batch80、原梯度检查点全开；固定启动器在torchrun进程启动前设置可扩展显存分配环境变量，YAML记录 `cuda_allocator_conf`。没有通过降低人类FPS、减少token或改变机器人/JEPA目标来取得本轮吞吐收益。
 - 另做纯CPU真实视频预算对照：同一61帧/12Hz示范在原/半/四分之一像素预算下实际视觉token为12121/5952/2728；85帧示范为11438/5590/2709。模型目录配置未修改，未运行模型效果评测，正式预算保持原值。结果支持后续独立空间预算消融，详见采样说明。
+- 最终正式训练于20:49重新启动，Slurm步骤 `1355803.3436`、gate PID `866486`，源代码绑定提交 `8419b3d854da6d6a9b6a9ad8c1453996f3c9a23e`。新run位于 `optimized_20261128/phase2_decoder_profile/runs/native_video_balanced_workers2_15000updates`；八rank全部严格载入1617个key，无跳过/重置，仍从原60000步初始化，不使用任何诊断权重或旧61步未保存状态。
+- 北京时间20:54:38已确认实际完成4次新更新，step4 total loss=2.683911、action loss=2.551633、已加权WM=0.132278；剔除首步后3步均值32.569秒。八rank实际环境均为可扩展分配，16个worker合计96线程、同UID总线程305，20秒只读NVML观测平均GPU利用率89.25%。这些短时数据不代表完整训练平均或算法收益。
+- 实际保存的设置再次核验：batch2/累积5/有效80、workers2、task_sampling=balanced、完整12Hz、原token预算、梯度检查点开启；`validation_manifest=null`、`validation_every=0`、`save_every=1000`、`keep_recent_checkpoints=1`。尚未到1000步，没有发布新权重，也没有validation输出。
+- 正式运行收据为新实验 `audit/PHASE2_TRAINING_STARTED.json`，逐文件配置/代码绑定、CPU回归、GPU事件、NCCL原始与去重记录、失败及成功吞吐对照、输入前缀匹配与视频预算计数均保留在对应 `audit/` 和 `benchmarks/`。
