@@ -115,3 +115,7 @@
 - 正式配置设 `validation_manifest: null`、`validation_every: 0`，完全跳过第0步、周期和末步的模型验证，不创建验证数据集或验证指标。
 - `save_every: 1000`、`keep_recent_checkpoints: 1`、`checkpoint_milestone_every: 15000`；每1000次新更新原子发布权重后清理上一份，仅保留最新权重。终点15000步没有更早的永久里程碑，保存瞬间会短暂同时占用新旧两份空间。
 - 其它正式设置保持八卡、batch1/累积10/有效80、源60000步、15k次新更新、LR2e-6、warmup1000；不启动任何训练内评测或额外评测进程。
+- 启动前远端36项相关测试全部通过，2100条训练配对及25个部署代码文件SHA通过；GPU探测确认八张A100无计算进程。GitHub分支已推送到 `568faa1a46c00475b78810931e75b831a74b666f`。
+- 16:41启动，复用Slurm步骤 `1355803.3413`、节点 `gnode05`，启动监督PID `3552659`；运行目录 `runs/native_video_12fps_formal_15000updates`，输出日志 `logs/formal_training.log`，启动监督日志 `logs/formal_training_gate.log`。
+- 已实际完成首次优化器更新，八个rank全部严格初始化成功；step1 total loss=3.6973534，action loss=3.5601942，已加权WM loss=0.1371592，warmup LR=2e-9，rank0峰值已分配显存55.90GiB。首步58.58秒包含首次运行开销，不能据此断言稳定吞吐。
+- 保存的运行设置已核验 `validation_manifest=null`、`validation_every=0`、`save_every=1000`、`keep_recent_checkpoints=1`；训练目录未产生validation文件。首次权重将在新更新step1000发布，此时尚未到达保存点。
