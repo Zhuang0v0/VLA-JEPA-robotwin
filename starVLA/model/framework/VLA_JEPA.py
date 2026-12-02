@@ -96,7 +96,10 @@ class VLA_JEPA(baseframework):
         self.vj_encoder = AutoModel.from_pretrained(self.config.framework.vj2_model.base_encoder)
         self.vj_processor = AutoVideoProcessor.from_pretrained(self.config.framework.vj2_model.base_encoder)
         self.vj_encoder.requires_grad_(False)
-        self.vj_encoder.eval()
+        if self.config.framework.vj2_model.get("train_context", False):
+            self.vj_encoder.encoder.requires_grad_(True)
+        else:
+            self.vj_encoder.eval()
 
         tubelet_size = self.vj_encoder.config.tubelet_size
         if len(action_tokens) < self.config.framework.vj2_model.num_frames // tubelet_size - 1:
@@ -111,6 +114,9 @@ class VLA_JEPA(baseframework):
             action_embed_dim=self.qwen_vl_interface.model.config.hidden_size,
             num_add_tokens=self.config.framework.vj2_model.num_action_tokens_per_timestep,
         )
+        if self.config.framework.vj2_model.get("cache_predictor_positions", False):
+            for block in self.vj_predictor.predictor_blocks:
+                block.attn.cache_rotary_positions = True
         self.replace_prompt = "".join(
             [each * self.config.framework.vj2_model.num_action_tokens_per_timestep for each in
              action_tokens[:self.config.framework.vj2_model.num_frames//tubelet_size - 1]]
@@ -164,6 +170,7 @@ class VLA_JEPA(baseframework):
         examples: List[dict] = None,
         prebuilt_qwen_inputs=None,
         human_input_audit=None,
+        world_pixels=None,
         **kwargs,
     ) -> Tuple:
         """
@@ -172,19 +179,26 @@ class VLA_JEPA(baseframework):
         batch_images = [example["image"] for example in examples]  # [B, [PIL.Image]]
         demos = [example.get('human_demo') for example in examples] if any('human_demo' in example for example in examples) else None
         human_inputs = self._human_inputs(demos, len(examples))
-        batch_videos = [example["video"] for example in examples]  #  [B, V, T, H, W, 3]
         instructions = [example["lang"] for example in examples]  # [B, str]
         actions = [example["action"]for example in examples] if "action" in examples[0] else None # label [B， len, 7]
         
         state = [example["state"] for example in examples] if "state" in examples[0] else None  # [B, 1, state_dim]
 
-        batch_videos = np.stack(batch_videos)  #  [B, V, T, H, W, 3]
-        batch_videos = batch_videos.transpose(0,1,2,5,3,4)  # [B, V, T, 3, H, W]
+        batch_videos = None
+        if world_pixels is None:
+            batch_videos = np.stack([example["video"] for example in examples]).transpose(0,1,2,5,3,4)
+            frames = batch_videos.shape[2]
+        else:
+            world = self.config.framework.vj2_model
+            if (world_pixels.ndim != 5 or world_pixels.shape[:3] !=
+                    (len(examples) * world.get("num_views", 2), world.num_frames, 3)):
+                raise ValueError("Prepared world pixels must cover every sample, view and frame")
+            frames = world_pixels.shape[1]
         video_padding_masks = None
         if any('video_padding_mask' in example for example in examples):
             video_padding_masks = np.stack([example.get('video_padding_mask',
-                np.zeros(batch_videos.shape[2], dtype=bool)) for example in examples])
-            if video_padding_masks.shape != (len(examples), batch_videos.shape[2]):
+                np.zeros(frames, dtype=bool)) for example in examples])
+            if video_padding_masks.shape != (len(examples), frames):
                 raise ValueError('Video padding masks must cover every frame of each clip')
 
         # Step 1: QWenVL input format
@@ -226,11 +240,12 @@ class VLA_JEPA(baseframework):
                 prompt_replace_dict={"{actions}":self.replace_prompt},
                 prompt_template=self.config.datasets.video_data.get("CoT_prompt", ""))
         
-        action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor(self.action_token_ids, device=qwen_inputs['input_ids'].device))
-        action_indices = action_indices.nonzero(as_tuple=True)
-
-        embodied_action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor([self.embodied_action_token_id], device=qwen_inputs['input_ids'].device))
-        embodied_action_indices = embodied_action_indices.nonzero(as_tuple=True)
+        ids = prebuilt_qwen_inputs['input_ids'] if prebuilt_qwen_inputs is not None else qwen_inputs['input_ids']
+        target_device = qwen_inputs['input_ids'].device
+        action_indices = tuple(i.to(target_device, non_blocking=True) for i in
+            torch.isin(ids, ids.new_tensor(self.action_token_ids)).nonzero(as_tuple=True))
+        embodied_action_indices = tuple(i.to(target_device, non_blocking=True) for i in
+            ids.eq(self.embodied_action_token_id).nonzero(as_tuple=True))
         
         with torch.autocast("cuda", dtype=torch.bfloat16):
             qwenvl_outputs = self.qwen_vl_interface(
@@ -247,11 +262,15 @@ class VLA_JEPA(baseframework):
         
             # Robotwin: frozen encoding, explicit views, optional causal prefixes.
             from robotwin_adapt.world_model import encode_world_states, world_prediction_loss
-            self.vj_encoder.eval()
+            train_context = self.config.framework.vj2_model.get("train_context", False)
+            if not train_context:
+                self.vj_encoder.eval()
             input_states, gt_states = encode_world_states(
                 self.vj_encoder, self.vj_processor, batch_videos,
                 num_views=self.config.framework.vj2_model.get("num_views", 2),
                 context_mode=self.config.framework.vj2_model.get("context_mode", "legacy"),
+                cuda_graph=self.config.framework.vj2_model.get("cuda_graph", False),
+                prepared_pixels=world_pixels, train_context=train_context,
             )
             predicted_states = self.vj_predictor(
                 input_states,

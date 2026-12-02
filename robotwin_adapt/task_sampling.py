@@ -1,7 +1,8 @@
 """Task-balanced global window sampling, with one distributed sharding owner.
 
 Each draw first chooses a training task uniformly, then one valid dataset window
-uniformly inside that task. Draws are with replacement. All ranks must use the
+inside that task (uniform by default, optionally favoring gripper changes).
+Draws are with replacement. All ranks must use the
 same seed and epoch; Accelerate shards their identical global stream exactly
 once. This sampler deliberately has no rank or num_replicas argument.
 
@@ -80,6 +81,19 @@ class TaskBalancedWindowSampler:
         self.dataset_windows = size
         self.tasks = tuple(sorted(groups))
         self.task_indices = tuple(tuple(groups[task]) for task in self.tasks)
+        self.gripper_pools = None
+
+    def _enable_gripper_weighting(self, indices, weight, min_delta):
+        marked = set(indices)
+        self.gripper_pools = []
+        self.gripper_weight = weight
+        self.gripper_min_delta = min_delta
+        for windows in self.task_indices:
+            keyframes = tuple(i for i in windows if i in marked)
+            ordinary = tuple(i for i in windows if i not in marked)
+            # For K keyframes and R ordinary windows, P(keyframe) = wK/(wK+R).
+            probability = len(keyframes) / (len(keyframes) + len(ordinary) / weight)
+            self.gripper_pools.append((keyframes, ordinary, probability))
 
     def __len__(self):
         return self.epoch_samples
@@ -92,13 +106,17 @@ class TaskBalancedWindowSampler:
         generator = random.Random(self.seed + self.epoch)
         groups = self.task_indices
         for _ in range(self.epoch_samples):
-            windows = groups[generator.randrange(len(groups))]
+            task = generator.randrange(len(groups))
+            windows = groups[task]
+            if self.gripper_pools is not None:
+                keyframes, ordinary, probability = self.gripper_pools[task]
+                windows = keyframes if generator.random() < probability else ordinary
             yield windows[generator.randrange(len(windows))]
 
     def report(self):
         counts = {task: len(indices) for task, indices in zip(self.tasks, self.task_indices)}
         probability = 1.0 / len(self.tasks)
-        return dict(mode='balanced', sampling_version=SAMPLING_VERSION,
+        result = dict(mode='balanced', sampling_version=SAMPLING_VERSION,
             rule='uniform_task_then_uniform_window', with_replacement=True,
             within_task_unit='valid_dataset_window', task_count=len(self.tasks),
             task_window_counts=counts, task_probabilities={task: probability for task in self.tasks},
@@ -113,12 +131,28 @@ class TaskBalancedWindowSampler:
                 training_loader=ZERO_WAM_SOURCE_BASE + '/wan_va/train.py',
                 source_mixture_sampler=ZERO_WAM_SOURCE_BASE + '/wan_va/dataset/dataset_mixture.py',
                 note='Task-balanced adaptation, not the released single-source RoboTwin DistributedSampler'))
+        if self.gripper_pools is not None:
+            result.update(sampling_version='uniform_task_gripper_weighted_window_v1',
+                rule='uniform_task_then_gripper_weighted_window',
+                gripper_keyframe_rule='anchor t>0; either absolute gripper command changes by >= min_delta since t-1',
+                gripper_keyframe_weight=self.gripper_weight, gripper_keyframe_min_delta=self.gripper_min_delta,
+                task_keyframe_counts={t:len(pool[0]) for t,pool in zip(self.tasks, self.gripper_pools)},
+                task_keyframe_probabilities={t:pool[2] for t,pool in zip(self.tasks, self.gripper_pools)})
+        return result
 
 
-def make_task_sampler(dataset, settings):
+def make_task_sampler(dataset, settings, *, accelerator=None):
     """Return a global balanced sampler, or None for legacy window shuffle."""
     mode = settings.get('task_sampling', 'window_uniform')
+    weight = settings.get('gripper_keyframe_weight', 1.0)
+    min_delta = settings.get('gripper_keyframe_min_delta', 0.02)
+    if type(weight) not in (float, int) or not math.isfinite(weight) or weight < 1:
+        raise ValueError('gripper_keyframe_weight must be finite and >= 1')
+    if type(min_delta) not in (float, int) or not math.isfinite(min_delta) or min_delta <= 0:
+        raise ValueError('gripper_keyframe_min_delta must be positive and finite')
     if mode == 'window_uniform':
+        if weight != 1:
+            raise ValueError('Gripper keyframe weighting requires balanced task_sampling')
         return None
     if mode != 'balanced':
         raise ValueError('task_sampling must be balanced or window_uniform')
@@ -128,9 +162,26 @@ def make_task_sampler(dataset, settings):
     effective = world * batch * accumulation
     if settings.get('expected_effective_batch', effective) != effective:
         raise ValueError('Task sampling effective batch differs from the launch recipe')
-    return TaskBalancedWindowSampler(dataset, seed=settings.get('seed', 42),
+    sampler = TaskBalancedWindowSampler(dataset, seed=settings.get('seed', 42),
         epoch_samples=settings.get('task_sampling_epoch_samples'),
         global_update_samples=effective, expected_tasks=settings.get('expected_train_tasks'))
+    if weight > 1:
+        if accelerator is None or accelerator.num_processes == 1:
+            indices = dataset.gripper_keyframe_indices(min_delta)
+        else:
+            from accelerate.utils import broadcast_object_list
+            # All ranks have the same index. Scan the filesystem once at startup.
+            payload = [None, None]
+            if accelerator.is_main_process:
+                try:
+                    payload[0] = dataset.gripper_keyframe_indices(min_delta)
+                except Exception as error:
+                    payload[1] = f'{type(error).__name__}: {error}'
+            indices, error_message = broadcast_object_list(payload)
+            if error_message is not None:
+                raise RuntimeError('Could not build gripper keyframe index: ' + error_message)
+        sampler._enable_gripper_weighting(indices, weight, min_delta)
+    return sampler
 
 
 __all__ = ['TaskBalancedWindowSampler', 'make_task_sampler', 'SAMPLING_VERSION']

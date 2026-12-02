@@ -6,6 +6,7 @@ order. This module deliberately does not import the old warmstart contracts.
 """
 import argparse
 from collections.abc import Mapping
+from contextlib import ExitStack
 import copy
 from datetime import timedelta
 import hashlib
@@ -108,6 +109,20 @@ def validate_settings(settings):
         raise ValueError('validation_every requires a separate validation_manifest')
     if type(settings.get('human_preprocess_in_workers', False)) is not bool:
         raise ValueError('human_preprocess_in_workers must be a boolean')
+    if type(settings.get('world_encoder_cuda_graph', False)) is not bool:
+        raise ValueError('world_encoder_cuda_graph must be a boolean')
+    for key in ('optimize_training_host', 'train_world_encoder_context', 'cache_predictor_positions',
+                'world_activation_checkpointing'):
+        if type(settings.get(key, False)) is not bool:
+            raise ValueError(key + ' must be a boolean')
+    if settings.get('optimize_training_host') and not settings.get('human_preprocess_in_workers'):
+        raise ValueError('optimize_training_host requires human_preprocess_in_workers')
+    if settings.get('world_encoder_cuda_graph') and settings.get('train_world_encoder_context'):
+        raise ValueError('The frozen CUDA graph is incompatible with a trainable online encoder')
+    if type(settings.get('ddp_gradient_as_bucket_view', False)) is not bool:
+        raise ValueError('ddp_gradient_as_bucket_view must be a boolean')
+    if settings.get('qwen_checkpoint_scope', 'all') not in ('all', 'vision'):
+        raise ValueError('qwen_checkpoint_scope must be all or vision')
     if type(settings.get('human_worker_threads', 1)) is not int or settings.get('human_worker_threads', 1) < 1:
         raise ValueError('human_worker_threads must be a positive integer')
     from .training_options import loader_options
@@ -435,14 +450,18 @@ def compact_human_input_audit(audit, examples, *, expected_human_condition=None)
 
 
 def record_human_input_audit(output, audit, examples, *, rank, epoch, target_update_step,
-                            microbatch_index, microbatch_in_update, expected_human_condition=None):
+                            microbatch_index, microbatch_in_update, expected_human_condition=None, stream=None):
     """One append per completed forward, before backward or optimizer mutation."""
     row = dict(rank=int(rank), epoch=int(epoch), target_update_step=int(target_update_step),
                microbatch_index=int(microbatch_index), microbatch_in_update=int(microbatch_in_update),
                human_input=compact_human_input_audit(audit, examples,
                    expected_human_condition=expected_human_condition))
-    with (Path(output) / f'human-inputs-rank{rank}.jsonl').open('a', encoding='utf-8') as handle:
-        handle.write(json.dumps(row, allow_nan=False) + '\n')
+    line = json.dumps(row, allow_nan=False) + '\n'
+    if stream is None:
+        with (Path(output) / f'human-inputs-rank{rank}.jsonl').open('a', encoding='utf-8') as handle:
+            handle.write(line)
+    else:
+        stream.write(line)
     return row
 
 
@@ -454,6 +473,11 @@ def accumulation_plugin(settings):
 
 
 def train(settings, cached, lengths, store, preflight):
+    with ExitStack() as streams:
+        return _train(settings, cached, lengths, store, preflight, streams)
+
+
+def _train(settings, cached, lengths, store, preflight, streams):
     import torch
     from torch.utils.data import DataLoader
     from accelerate import Accelerator, DistributedDataParallelKwargs
@@ -465,8 +489,10 @@ def train(settings, cached, lengths, store, preflight):
     from .runtime import build_model, make_model_config, select_cuda_device
     from .training_options import loader_options, window_coverage
 
+    ddp_options = DistributedDataParallelKwargs(find_unused_parameters=True,
+        gradient_as_bucket_view=settings.get('ddp_gradient_as_bucket_view', False))
     accelerator = Accelerator(gradient_accumulation_plugin=accumulation_plugin(settings),
-        mixed_precision='bf16', kwargs_handlers=[DistributedDataParallelKwargs(find_unused_parameters=True),
+        mixed_precision='bf16', kwargs_handlers=[ddp_options,
             InitProcessGroupKwargs(timeout=timedelta(hours=2))])
     if accelerator.device.type != 'cuda':
         raise RuntimeError('Training requires CUDA/FlashAttention2; use --preflight-only on CPU')
@@ -495,13 +521,14 @@ def train(settings, cached, lengths, store, preflight):
     human_config.update(pair_manifest_sha256=preflight['human_pairs_sha256'],
                         sampling_version=preflight['human_sampling_version'])
     cfg.framework.human_condition = OmegaConf.create(human_config)
+    host_optimized = settings.get('optimize_training_host', False)
     collator = collate_examples
     if settings.get('human_preprocess_in_workers', False):
         from .human_prefetch import HumanPrefetchCollator
         collator = HumanPrefetchCollator(OmegaConf.to_container(cfg, resolve=True),
-            worker_threads=settings.get('human_worker_threads', 1))
+            worker_threads=settings.get('human_worker_threads', 1), prepare_world=host_optimized)
     from .task_sampling import make_task_sampler
-    sampler = make_task_sampler(dataset, settings)
+    sampler = make_task_sampler(dataset, settings, accelerator=accelerator)
     sampling_report = sampler.report() if sampler is not None else dict(mode='window_uniform',
         rank_sharding='Accelerate DataLoader sharding only', epoch_samples=len(dataset))
     if accelerator.is_main_process:
@@ -512,13 +539,26 @@ def train(settings, cached, lengths, store, preflight):
     if not len(loader):
         raise ValueError('Dataset has no complete batch')
     model = build_model(cfg)
-    model.vj_encoder.requires_grad_(False)
     precision = prepare_training_precision(model, 'float32')
     initialization = strict_model_load(model, settings['source_checkpoint'], settings['source_checkpoint_sha256'])
-    model.vj_encoder.requires_grad_(False)
+    qwen = model.qwen_vl_interface.model
+    checkpoint_scope = 'off'
     if settings.get('gradient_checkpointing', True):
-        model.qwen_vl_interface.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
-    model.qwen_vl_interface.model.config.use_cache = False
+        checkpoint_scope = settings.get('qwen_checkpoint_scope', 'all')
+        checkpoint_target = qwen.model.visual if checkpoint_scope == 'vision' else qwen
+        checkpoint_target.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+    qwen.config.use_cache = False
+    world_checkpointing = settings.get('world_activation_checkpointing', False)
+    if world_checkpointing:
+        if settings.get('train_world_encoder_context', False):
+            model.vj_encoder.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+        model.vj_predictor.use_activation_checkpointing = True
+    world_graph_setup = None
+    if settings.get('world_encoder_cuda_graph', False):
+        from .frozen_world_graph import prepare_before_ddp
+        world_graph_setup = prepare_before_ddp(model, device=accelerator.device,
+            batch=settings['batch_size'], frames=settings['video_frames'], views=3,
+            context_mode=settings['world_context'])
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
         lr=settings['learning_rate'], betas=(0.9, 0.95), weight_decay=settings.get('weight_decay', 0.01))
     assert_optimizer_precision(optimizer, 'float32')
@@ -527,6 +567,12 @@ def train(settings, cached, lengths, store, preflight):
     lineage = dict(kind='independent_human_condition_model_only_initialization', **initialization,
                    source_run=settings['source_run'], source_binding=preflight,
                    training_precision=precision, effective_batch=effective_batch,
+                   world_encoder_graph_setup=world_graph_setup,
+                   ddp_gradient_as_bucket_view=ddp_options.gradient_as_bucket_view,
+                   qwen_checkpoint_scope=checkpoint_scope,
+                   world_activation_checkpointing=world_checkpointing,
+                   train_world_encoder_context=settings.get('train_world_encoder_context', False),
+                   optimize_training_host=host_optimized,
                    window_coverage=coverage, task_sampling=sampling_report, seed=settings.get('seed', 42),
                    input_pipeline=dict(cpu_preprocessing_in_workers=settings.get('human_preprocess_in_workers', False),
                        num_workers=settings.get('num_workers', 0), worker_threads=settings.get('human_worker_threads', 1),
@@ -535,7 +581,12 @@ def train(settings, cached, lengths, store, preflight):
         _write_json(output / 'model_config.json', OmegaConf.to_container(cfg, resolve=True))
         _write_json(output / 'lineage.json', lineage)
     _write_json(output / f'initialization-rank{accelerator.process_index}.json', initialization)
-    model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
+    placement = [True, True, False] if host_optimized else None
+    model, optimizer, loader = accelerator.prepare(model, optimizer, loader, device_placement=placement)
+    audit_stream = None
+    if host_optimized:
+        audit_stream = streams.enter_context((output / f'human-inputs-rank{accelerator.process_index}.jsonl')
+            .open('a', encoding='utf-8', buffering=1))
     optimizer.zero_grad()
     # Reset RNG after construction/loading; no RNG/sampler state is restored.
     set_seed(settings.get('seed', 42) + accelerator.process_index)
@@ -597,7 +648,7 @@ def train(settings, cached, lengths, store, preflight):
                     getattr(unwrapped.qwen_vl_interface, 'last_human_input_audit', None), examples,
                     rank=accelerator.process_index, epoch=epoch, target_update_step=step+1,
                     microbatch_index=microbatch_index, microbatch_in_update=micro_count+1,
-                    expected_human_condition=human_config)
+                    expected_human_condition=human_config, stream=audit_stream)
                 loss = losses['action_loss'] + losses['wm_loss']
                 if not torch.isfinite(loss):
                     raise FloatingPointError('Nonfinite training loss')
@@ -610,7 +661,10 @@ def train(settings, cached, lengths, store, preflight):
                     if not torch.isfinite(gradient_norm):
                         raise FloatingPointError('Nonfinite training gradient norm')
                 optimizer.step()
-                assert_optimizer_precision(optimizer, 'float32')
+                # Accelerate skips AdamW.step on accumulation-only microbatches.
+                # Every backward and every actual optimizer mutation still gets checked.
+                if not host_optimized or accelerator.sync_gradients:
+                    assert_optimizer_precision(optimizer, 'float32')
                 optimizer.zero_grad()
             if not accelerator.sync_gradients:
                 input_finished = time.monotonic()
@@ -634,12 +688,13 @@ def train(settings, cached, lengths, store, preflight):
                 peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
                 peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3,
                 rank=accelerator.process_index, world_size=accelerator.num_processes)
+            metric_line = json.dumps(metrics, allow_nan=False)
             with (output / f'metrics-rank{accelerator.process_index}.jsonl').open('a', encoding='utf-8') as handle:
-                handle.write(json.dumps(metrics, allow_nan=False) + '\n')
+                handle.write(metric_line + '\n')
             if accelerator.is_main_process:
                 with (output / 'metrics.jsonl').open('a', encoding='utf-8') as handle:
-                    handle.write(json.dumps(metrics, allow_nan=False) + '\n')
-                print(json.dumps(metrics), flush=True)
+                    handle.write(metric_line + '\n')
+                print(metric_line, flush=True)
             totals.zero_()
             micro_count = 0
             input_wait_seconds = worker_preprocess_seconds = 0.0

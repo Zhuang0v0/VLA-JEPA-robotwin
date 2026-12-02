@@ -366,7 +366,7 @@ def install_runtime_wrappers(torch, recorder, stack):
     def reset_at_boundary(*args, **kwargs):
         result = reset(*args, **kwargs)
         caller = inspect.currentframe().f_back
-        owning_train = caller.f_code.co_name == 'train' and Path(caller.f_code.co_filename).name == 'human_train.py'
+        owning_train = caller.f_code.co_name in ('train', '_train') and Path(caller.f_code.co_filename).name == 'human_train.py'
         del caller
         if owning_train and counter.pending:
             selected = counter.active

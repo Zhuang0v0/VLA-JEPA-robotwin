@@ -23,8 +23,8 @@ def build_action_block_causal_attention_mask(T, H, W, add_tokens=1):
     return mask
 
 
-def rotate_queries_or_keys(x, pos):
-    B, num_heads, N, D = x.size()
+def rotary_factors(x, pos):
+    D = x.shape[-1]
     assert D % 2 == 0, "Embedding dimension must be a multiple of 2 for block matrix rotation"
 
     # -- compute angle for each position
@@ -45,7 +45,11 @@ def rotate_queries_or_keys(x, pos):
     # emb_sin = emb_sin.repeat_interleave(2, dim=-1)  # (..., N, D)
     # emb_cos = emb_cos.repeat_interleave(2, dim=-1)  # (..., N, D)
 
-    # --
+    return emb_cos, emb_sin
+
+
+def apply_rotary_factors(x, factors):
+    emb_cos, emb_sin = factors
     y = x.unflatten(-1, (-1, 2))
     y1, y2 = y.unbind(
         dim=-1,
@@ -53,6 +57,10 @@ def rotate_queries_or_keys(x, pos):
     y = torch.stack((-y2, y1), dim=-1)
     y = y.flatten(-2)
     return (x * emb_cos) + (y * emb_sin)
+
+
+def rotate_queries_or_keys(x, pos):
+    return apply_rotary_factors(x, rotary_factors(x, pos))
 
 
 class DropPath(nn.Module):
@@ -140,6 +148,21 @@ class ACRoPEAttention(nn.Module):
         self.w_dim = int(2 * ((head_dim // 3) // 2))
         self.grid_size = grid_size
         self.is_causal = is_causal
+        self.cache_rotary_positions = False
+        self._rotary_tables = {}
+
+    def _rotate_pair(self, q, k, position, axis, grid):
+        if not self.cache_rotary_positions or grid is None:
+            return rotate_queries_or_keys(q, position), rotate_queries_or_keys(k, position)
+        # Dense positions depend only on grid geometry and dtype. Keep at most
+        # one table per axis. Masked/sample-dependent positions take the eager path.
+        key = (grid, self.grid_size, q.device, q.dtype, q.shape[-1], position.dtype)
+        entry = self._rotary_tables.get(axis)
+        if entry is None or entry[0] != key:
+            with torch.inference_mode(False), torch.no_grad():
+                entry = (key, rotary_factors(q, position))
+            self._rotary_tables[axis] = entry
+        return apply_rotary_factors(q, entry[1]), apply_rotary_factors(k, entry[1])
 
     def _get_frame_pos(self, ids, H_patches, W_patches):
         tokens_per_frame = int(H_patches * W_patches)
@@ -167,6 +190,10 @@ class ACRoPEAttention(nn.Module):
 
     def forward(self, x, mask=None, attn_mask=None, T=None, H=None, W=None, action_tokens=0):
         B, N, C = x.size()
+        grid = None
+        if self.cache_rotary_positions and mask is None:
+            grid = (T, H, W, torch.is_autocast_enabled(x.device.type),
+                    torch.get_autocast_dtype(x.device.type))
 
         # -- compute position of each frame token
         if mask is not None:
@@ -185,6 +212,7 @@ class ACRoPEAttention(nn.Module):
             x = x.view(B, -1, action_tokens + H * W, C)  # [B, T, 1+H*W, D]
 
             action_q, action_k, action_v = [], [], []
+            time_positions = torch.arange(T, device=x.device)
             for i in range(action_tokens):
                 a = x[:, :, i : i + 1, :].flatten(1, 2)
                 # Note action tokens do not work with masking
@@ -192,8 +220,8 @@ class ACRoPEAttention(nn.Module):
                 qkv = self.qkv(a).unflatten(-1, (3, self.num_heads, -1)).permute(2, 0, 3, 1, 4)
                 q, k, v = qkv[0], qkv[1], qkv[2]  # [B, num_heads, N, D]
                 # --
-                qd = rotate_queries_or_keys(q[..., : self.d_dim], pos=torch.arange(T, device=x.device))
-                kd = rotate_queries_or_keys(k[..., : self.d_dim], pos=torch.arange(T, device=x.device))
+                qd, kd = self._rotate_pair(q[..., :self.d_dim], k[..., :self.d_dim],
+                    time_positions, 'action_time', grid)
                 qr = q[..., self.d_dim :]
                 kr = k[..., self.d_dim :]
                 action_q += [torch.cat([qd, qr], dim=-1).view(B, self.num_heads, T, 1, -1)]
@@ -211,16 +239,13 @@ class ACRoPEAttention(nn.Module):
 
         s = 0
         # Rotate depth
-        qd = rotate_queries_or_keys(q[..., s : s + self.d_dim], pos=d_mask)
-        kd = rotate_queries_or_keys(k[..., s : s + self.d_dim], pos=d_mask)
+        qd, kd = self._rotate_pair(q[..., s:s+self.d_dim], k[..., s:s+self.d_dim], d_mask, 'depth', grid)
         s += self.d_dim
         # Rotate height dim
-        qh = rotate_queries_or_keys(q[..., s : s + self.h_dim], pos=h_mask)
-        kh = rotate_queries_or_keys(k[..., s : s + self.h_dim], pos=h_mask)
+        qh, kh = self._rotate_pair(q[..., s:s+self.h_dim], k[..., s:s+self.h_dim], h_mask, 'height', grid)
         s += self.h_dim
         # Rotate width dim
-        qw = rotate_queries_or_keys(q[..., s : s + self.w_dim], pos=w_mask)
-        kw = rotate_queries_or_keys(k[..., s : s + self.w_dim], pos=w_mask)
+        qw, kw = self._rotate_pair(q[..., s:s+self.w_dim], k[..., s:s+self.w_dim], w_mask, 'width', grid)
         s += self.w_dim
 
         # Combine rotated dimension

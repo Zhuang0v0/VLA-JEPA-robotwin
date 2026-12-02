@@ -1,4 +1,25 @@
-# VLA-JEPA → RoboTwin：预训练初始化与重新适配
+# RoboTwin 上的人类示范视频 ICL 与 V-JEPA 联合训练
+
+本分支从机器人数据训练的 **60,000 步权重**初始化，加入 12 FPS 人类示范视频作为策略输入，在 43 个训练任务上继续优化动作预测与世界模型。联合阶段计划训练 **30,000 个优化器步**，单独计步。另有 7 个任务用于未见任务评测。
+
+| 联合训练设置 | 取值 |
+| --- | --- |
+| 批量 | 8 张 GPU × 每卡 8 个样本，梯度累积 1 次，全局 batch 64 |
+| 世界模型 | 解冻 V-JEPA 因果上下文编码路径，目标特征停止梯度 |
+| 损失 | 总 loss = action loss + 0.1 × 原始 WM loss |
+| 学习率 | 峰值 2 × 10⁻⁶，预热 1,000 步 |
+| 动作 | 预测 50 步，执行 32 步 |
+| 采样 | 每次以 1/43 的概率选任务，再从该任务的有效窗口中均匀有放回抽取，窗口可重复 |
+
+[联合训练实际配置](configs/human_native_12fps_joint_30k.json)记录了本次运行的模型、数据和输出路径。迁移到其他机器时，先替换相应路径，并准备匹配的 H50 训练预检报告。训练入口如下。
+
+```bash
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --standalone --nproc_per_node=8 \
+  -m robotwin_adapt.human_train --config configs/human_native_12fps_joint_30k.json \
+  --preflight-report /path/to/preflight.json
+```
+
+## 早期机器人数据训练与适配记录
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 

@@ -47,7 +47,10 @@ def unpack_prefetched_batch(batch):
             raise ValueError('Prefetched human batch needs compact processed demonstration metadata')
         if 'frames' in demo or 'human_timestamps' in example:
             raise ValueError('Decoded human RGB/timestamps must not cross the worker queue')
-    return list(examples), dict(prebuilt_qwen_inputs=inputs, human_input_audit=audit)
+    prepared = dict(prebuilt_qwen_inputs=inputs, human_input_audit=audit)
+    if 'world_pixels' in batch:
+        prepared['world_pixels'] = batch['world_pixels']
+    return list(examples), prepared
 
 
 class HumanPrefetchCollator:
@@ -58,13 +61,15 @@ class HumanPrefetchCollator:
     same shared Qwen builder as model-side preprocessing.
     """
     def __init__(self, config, *, worker_threads=1, processor_factory=None,
-                 input_builder=None, processor_preparer=None, prompt_factory=None):
+                 input_builder=None, processor_preparer=None, prompt_factory=None, prepare_world=False):
         if not isinstance(config, Mapping):
             raise ValueError('Worker model config must be a plain mapping')
         if type(worker_threads) is not int or worker_threads < 1:
             raise ValueError('human_worker_threads must be a positive integer')
         self.config_data = copy.deepcopy(dict(config))
         self.worker_threads = worker_threads
+        self.prepare_world = prepare_world
+        self._world_processor = None
         self.processor_factory = processor_factory
         self.input_builder = input_builder
         self.processor_preparer = processor_preparer
@@ -75,7 +80,7 @@ class HumanPrefetchCollator:
         # A collator may have been exercised on CPU before a worker benchmark.
         # Never pickle a live tokenizer/thread pool into newly spawned workers.
         state = dict(self.__dict__)
-        state.update(_processor=None, _config=None, _owner_pid=None, _token_binding=None)
+        state.update(_processor=None, _config=None, _owner_pid=None, _token_binding=None, _world_processor=None)
         return state
 
     def _initialize(self):
@@ -106,6 +111,10 @@ class HumanPrefetchCollator:
         self._token_binding = dict(action=list(prepared['action_token_ids']),
                                    embodied=prepared['embodied_action_token_id'])
         self._processor = processor
+        if self.prepare_world:
+            from transformers import AutoVideoProcessor
+            self._world_processor = AutoVideoProcessor.from_pretrained(
+                self._config['framework']['vj2_model']['base_encoder'], local_files_only=True)
         self._owner_pid = os.getpid()
 
     def __call__(self, examples):
@@ -136,5 +145,11 @@ class HumanPrefetchCollator:
         result = dict(prebuilt_qwen_inputs=dict(inputs), schema=PREFETCH_SCHEMA, examples=compact,
             human_input_audit=audit,
             worker_preprocess_seconds=time.monotonic()-started, worker_pid=os.getpid())
+        if self.prepare_world:
+            import numpy as np
+            from .world_model import prepare_world_pixels
+            videos = np.stack([item.pop('video') for item in compact]).transpose(0,1,2,5,3,4)
+            result['world_pixels'] = prepare_world_pixels(self._world_processor, videos)
+            result['worker_preprocess_seconds'] = time.monotonic() - started
         unpack_prefetched_batch(result)
         return result

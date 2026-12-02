@@ -146,6 +146,23 @@ def valid_starts(length, video_frames, action_horizon, tail_padding='drop'):
         return range(length)
     return range(max(0, length - max(video_frames, action_horizon) + 1))
 
+def _gripper_changes(path, length, min_delta):
+    """Mark command changes at real anchor frames, strictly within one episode."""
+    path = Path(path)
+    if path.is_dir():
+        actions = np.load(path / 'action.npy', mmap_mode='r', allow_pickle=False)
+    else:
+        with np.load(path, allow_pickle=False) as archive:
+            actions = archive['action']
+    if actions.shape != (length, 16):
+        raise ValueError(f'Unexpected action dimensions for gripper sampling: {path}')
+    grippers = actions[:, [7, 15]].astype(np.float64)
+    if not np.isfinite(grippers).all():
+        raise ValueError(f'Nonfinite gripper commands: {path}')
+    changes = np.zeros(length, dtype=bool)
+    changes[1:] = (np.abs(np.diff(grippers, axis=0)) >= min_delta).any(axis=1)
+    return changes
+
 class EpisodeDataset:
     def __init__(self, manifest, statistics, video_frames=8, action_horizon=7,
                  expected_tasks=43, image_size=224, video_size=256, episode_lengths=None, tail_padding='drop',
@@ -188,6 +205,19 @@ class EpisodeDataset:
 
     def __len__(self):
         return len(self.index)
+
+    def gripper_keyframe_indices(self, min_delta):
+        """Only read actions; index order groups all valid starts of an episode."""
+        indices = []
+        previous = None
+        for offset, (episode, start) in enumerate(self.index):
+            if episode is not previous:
+                length = self.episode_lengths[(episode['task'], episode['episode_id'])]
+                changes = _gripper_changes(episode['path'], length, min_delta)
+                previous = episode
+            if changes[start]:
+                indices.append(offset)
+        return indices
 
     def validate_timestamps(self, data):
         if not np.allclose(np.diff(data['timestamp']), 1 / self.manifest['contract']['fps'], atol=1e-4, rtol=1e-3):

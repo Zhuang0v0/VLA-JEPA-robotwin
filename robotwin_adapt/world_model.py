@@ -1,4 +1,5 @@
 """Multi-view aggregation with raw-frame-prefix causal context."""
+from contextlib import nullcontext
 import torch
 import torch.nn.functional as F
 
@@ -33,8 +34,7 @@ def merge_views(encoded, batch, views, temporal):
             .permute(0, 2, 3, 1, 4).contiguous()
             .reshape(batch, count, views * dim))
 
-@torch.no_grad()
-def world_states_from_pixels(encoder, pixels, batch, views, context_mode):
+def world_states_from_pixels(encoder, pixels, batch, views, context_mode, *, train_context=False):
     """pixels=[B*V,T,C,H,W]; causal at tubelet boundaries, not individual frames."""
     tubelet = encoder.config.tubelet_size
     frames = pixels.shape[1]
@@ -43,7 +43,13 @@ def world_states_from_pixels(encoder, pixels, batch, views, context_mode):
     if context_mode not in ('legacy', 'causal_prefix'):
         raise ValueError('Unknown context mode')
     temporal = frames // tubelet
-    full = encoder.get_vision_features(pixel_values_videos=pixels)
+    if train_context and context_mode != 'causal_prefix':
+        raise ValueError('Online encoder training uses causal prefixes and a stop-gradient target')
+    # An inference-only cast cached here must not be reused by a trainable prefix.
+    target_amp = (torch.autocast(pixels.device.type, enabled=torch.is_autocast_enabled(pixels.device.type),
+        dtype=torch.get_autocast_dtype(pixels.device.type), cache_enabled=False) if train_context else nullcontext())
+    with torch.no_grad(), target_amp:
+        full = encoder.get_vision_features(pixel_values_videos=pixels)
     merged = merge_views(full, batch, views, temporal)
     per_step = merged.shape[1] // temporal
     target = merged[:, per_step:]
@@ -52,19 +58,40 @@ def world_states_from_pixels(encoder, pixels, batch, views, context_mode):
     contexts = []
     for position in range(temporal - 1):
         prefix = pixels[:, :(position + 1) * tubelet]
-        encoded = encoder.get_vision_features(pixel_values_videos=prefix)
+        with torch.set_grad_enabled(train_context and torch.is_grad_enabled()):
+            encoded = encoder.get_vision_features(pixel_values_videos=prefix)
         prefix_merged = merge_views(encoded, batch, views, position + 1)
         if prefix_merged.shape[1] // (position + 1) != per_step:
             raise ValueError('Encoder changed spatial token count for prefix')
         contexts.append(prefix_merged[:, -per_step:])
     return torch.cat(contexts, dim=1), target
 
-def encode_world_states(encoder, processor, videos, num_views, context_mode):
-    # Upstream forward has already converted [B,V,T,H,W,C] to channel-first.
+def prepare_world_pixels(processor, videos):
+    """Apply the native processor to each [T,C,H,W] view on CPU."""
     batch, views, frames, channels, height, width = videos.shape
-    if views != num_views or channels != 3:
-        raise ValueError(f'Expected {num_views} RGB views, got {videos.shape}')
+    if channels != 3:
+        raise ValueError(f'Expected RGB views, got {videos.shape}')
     flattened = videos.reshape(batch * views, frames, channels, height, width)
-    pixels = torch.cat([processor(videos=video, return_tensors='pt')['pixel_values_videos']
-                        for video in flattened], dim=0).to(encoder.device)
-    return world_states_from_pixels(encoder, pixels, batch, views, context_mode)
+    return torch.cat([processor(videos=video, return_tensors='pt')['pixel_values_videos']
+                      for video in flattened], dim=0)
+
+
+def encode_world_states(encoder, processor, videos, num_views, context_mode, *, cuda_graph=False,
+                        prepared_pixels=None, train_context=False):
+    if prepared_pixels is None:
+        batch, views = videos.shape[:2]
+        if views != num_views:
+            raise ValueError(f'Expected {num_views} views, got {views}')
+        prepared_pixels = prepare_world_pixels(processor, videos)
+    else:
+        if videos is not None or prepared_pixels.ndim != 5 or prepared_pixels.shape[0] % num_views:
+            raise ValueError('Invalid worker-prepared world pixel layout')
+        views = num_views
+        batch = prepared_pixels.shape[0] // views
+    pixels = prepared_pixels.to(encoder.device, non_blocking=True)
+    if cuda_graph:
+        if train_context:
+            raise ValueError('The frozen encoder graph cannot train the online encoder')
+        from .frozen_world_graph import replay_frozen_world
+        return replay_frozen_world(encoder, pixels, batch=batch, views=views, context_mode=context_mode)
+    return world_states_from_pixels(encoder, pixels, batch, views, context_mode, train_context=train_context)

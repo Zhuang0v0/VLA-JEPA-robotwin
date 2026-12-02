@@ -46,6 +46,21 @@ def source_config():
 
 
 class HumanTrainingContractTests(unittest.TestCase):
+    def test_qwen_checkpoint_scope(self):
+        settings = settings_for('unused')
+        for scope in ('all', 'vision'):
+            validate_settings(dict(settings, qwen_checkpoint_scope=scope))
+        with self.assertRaisesRegex(ValueError, 'qwen_checkpoint_scope'):
+            validate_settings(dict(settings, qwen_checkpoint_scope='visual_only'))
+
+    def test_ddp_bucket_view_requires_a_boolean(self):
+        settings = settings_for('unused')
+        for value in (False, True):
+            validate_settings(dict(settings, ddp_gradient_as_bucket_view=value))
+        for value in (0, None, 'false'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'ddp_gradient_as_bucket_view'):
+                validate_settings(dict(settings, ddp_gradient_as_bucket_view=value))
+
     def test_fixed_baseline_and_budget_are_explicit(self):
         settings = settings_for('unused')
         recipe = validate_settings(settings)

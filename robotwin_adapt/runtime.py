@@ -31,6 +31,9 @@ def make_model_config(settings):
     cfg.framework.vj2_model.num_frames = settings.video_frames
     cfg.framework.vj2_model.context_mode = settings.world_context
     cfg.framework.vj2_model.loss_weight = settings.wm_loss_weight
+    cfg.framework.vj2_model.cuda_graph = bool(getattr(settings, 'world_encoder_cuda_graph', False))
+    cfg.framework.vj2_model.train_context = bool(getattr(settings, 'train_world_encoder_context', False))
+    cfg.framework.vj2_model.cache_predictor_positions = bool(getattr(settings, 'cache_predictor_positions', False))
     if token_count is not None:
         # This bank conditions the short video world model; it is independent of actuator horizon.
         cfg.framework.vj2_model.action_token_bank_size = token_count

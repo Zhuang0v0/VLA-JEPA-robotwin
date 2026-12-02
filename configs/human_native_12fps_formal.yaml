@@ -38,6 +38,9 @@ expected_effective_batch: 80
 num_workers: 4
 human_preprocess_in_workers: true
 task_sampling: balanced
+# Weight of a window starting at a left/right gripper command change. 1 = off.
+gripper_keyframe_weight: 1.0
+gripper_keyframe_min_delta: 0.02
 multiprocessing_context: spawn
 persistent_workers: true
 prefetch_factor: 1

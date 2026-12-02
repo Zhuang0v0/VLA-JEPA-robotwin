@@ -3,8 +3,14 @@ from collections import Counter
 import importlib.util
 import itertools
 import random
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import Mock
 
+import numpy as np
+
+from robotwin_adapt.data import EpisodeDataset
 from robotwin_adapt.task_sampling import TaskBalancedWindowSampler, make_task_sampler
 
 
@@ -25,6 +31,55 @@ class Windows:
 
 
 class TaskSamplingTests(unittest.TestCase):
+    def test_gripper_weight_changes_only_the_within_task_distribution(self):
+        ds = Windows({'mixed': 4, 'all': 2, 'none': 8})
+        ds.gripper_keyframe_indices = Mock(return_value=[0, 4, 5])
+        cfg = dict(task_sampling='balanced', task_sampling_epoch_samples=60000)
+        uniform = list(make_task_sampler(ds, cfg))
+        self.assertEqual(uniform, list(make_task_sampler(ds, dict(cfg, gripper_keyframe_weight=1))))
+        ds.gripper_keyframe_indices.assert_not_called()
+        sampler = make_task_sampler(ds, dict(cfg, gripper_keyframe_weight=3))
+        ds.gripper_keyframe_indices.assert_called_once_with(.02)
+        report = sampler.report()
+        self.assertEqual(report['task_keyframe_probabilities'], {'all':1., 'mixed':.5, 'none':0.})
+        draws = list(sampler)
+        self.assertEqual(draws, list(sampler))
+        task_draws = Counter(ds.index[i][0]['task'] for i in draws)
+        self.assertTrue(all(abs(n/len(draws)-1/3)<.01 for n in task_draws.values()))
+        self.assertAlmostEqual(draws.count(0)/task_draws['mixed'], .5, delta=.015)
+        self.assertEqual(set(draws), set(range(len(ds))))
+
+    def test_gripper_labels_read_only_actions_and_reset_at_episode_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = EpisodeDataset.__new__(EpisodeDataset)
+            ds.index, ds.episode_lengths = [], {}
+            for i in range(2):
+                path = Path(tmp) / ('dir' if i == 0 else 'episode.npz')
+                action = np.zeros((6, 16))
+                action[:, 15] = [1, 1, .75, .75, .75, .75]
+                action[:, 7] = [0, .01, .01, .01, .26, .26]
+                action[:, 0] = np.arange(6)
+                if i == 0:
+                    path.mkdir()
+                    np.save(path/'action.npy', action)
+                else:
+                    np.savez_compressed(path, action=action)
+                ep = dict(task='task', episode_id=i, path=str(path))
+                ds.episode_lengths[('task', i)] = 6
+                ds.index.extend((ep, t) for t in range(6 if i == 0 else 4))
+            self.assertEqual(ds.gripper_keyframe_indices(.25), [2, 4, 8])
+
+    def test_bad_gripper_sampling_settings_fail(self):
+        ds = Windows({'a': 4})
+        for value in (0, .5, True, float('nan'), float('inf')):
+            with self.assertRaisesRegex(ValueError, 'weight'):
+                make_task_sampler(ds, dict(task_sampling='balanced', gripper_keyframe_weight=value))
+        for value in (False, 0, -1, float('nan')):
+            with self.assertRaisesRegex(ValueError, 'min_delta'):
+                make_task_sampler(ds, dict(task_sampling='balanced', gripper_keyframe_min_delta=value))
+        with self.assertRaisesRegex(ValueError, 'balanced'):
+            make_task_sampler(ds, dict(gripper_keyframe_weight=2))
+
     def test_balances_tasks_despite_a_hundredfold_window_imbalance(self):
         dataset = Windows({'short': 10, 'long': 1000})
         sampler = TaskBalancedWindowSampler(dataset, epoch_samples=20000, seed=42)
