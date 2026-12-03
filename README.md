@@ -28,15 +28,6 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --standalone --nproc_p
   --preflight-report /path/to/preflight.json
 ```
 
-## 早期机器人数据训练与适配记录
-
-目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
-
-**2026-11-22，已从双卡 `step-8000.pt` 在两节点、四张 A100 80GB 上启动训练。** 每卡 batch 20、全局 batch 80，学习率从原双卡第 8000 步位置继续，新优化器执行剩余 22000 次更新，每 1000 步保存一次模型。真实样本梯度和 checkpoint 对比确认世界模型预测器正在更新。RoboTwin 策略评测待完成。[世界模型核查与四卡配方](docs/WORLD_MODEL_AUDIT_20261122.md) · [双卡配方与测速](docs/DUAL_GPU_WARMSTART_20261121.md) · [单卡配方](docs/TRAINING_RECIPE_BATCH80_20261119.md)
-
-上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
-
-已准备独立基线，使用新增四卡和当前四卡中先就绪的一套资源，从 VLA-JEPA Pretrain 起点训练 30000 步，每 1000 步保存一次。新增四卡获批后可直接启动，原四卡需完成当前训练后接续。学习率和更新计数从 0 开始。[基线配方、资源选择与验收](docs/PRETRAIN_BASELINE_30000_20261122.md)
 
 ## 审核与初始化
 
