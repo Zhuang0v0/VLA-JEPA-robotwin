@@ -2,6 +2,9 @@
 
 目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
 
+## 60k 基线的训练数据
+
+本分支使用 **Robbyant-Research/HumanGen** 发布的 **Simulation ICL（RoboTwin 2.0）** 子集。60k 基线只读取 `robotwin_data/` 的机器人示范：每条轨迹包含任务文字指令、头部与双腕三路 RGB 视频，以及 16 维双臂末端状态和动作。训练使用 **43 个任务的 2,100 条机器人轨迹**，每个训练任务另留 1 条作验证（共 43 条），其余 7 个任务留作未见任务评测。[HumanGen 数据集（训练所用版本）](https://huggingface.co/datasets/Robbyant-Research/HumanGen/tree/971d12e942bf101c0d47716f928b1c044d02ac71) · [60k 训练配置](configs/archived_warmstart60000_20261128.yaml.example)
 
 上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
 
