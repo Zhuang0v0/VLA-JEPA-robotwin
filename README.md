@@ -2,6 +2,15 @@
 
 本分支从机器人数据训练的 **60,000 步权重**初始化，加入 12 FPS 人类示范视频作为策略输入，在 43 个训练任务上继续优化动作预测与世界模型。联合阶段计划训练 **30,000 个优化器步**，单独计步。另有 7 个任务用于未见任务评测。
 
+## 联合训练的数据集
+
+机器人轨迹和人类示范视频均来自 **Robbyant-Research/HumanGen** 的 **Simulation ICL（RoboTwin 2.0）** 子集。[HumanGen 数据集（训练所用版本）](https://huggingface.co/datasets/Robbyant-Research/HumanGen/tree/971d12e942bf101c0d47716f928b1c044d02ac71)
+
+- **机器人示范**沿用 60k 基线的训练清单：43 个任务、2,100 条轨迹。`robotwin_data/` 提供任务文字指令、头部与双腕三路 RGB 视频，以及用于动作预测的 16 维双臂末端状态和动作。
+- **人类示范**取自 `human_data/robotwin/`。根据官方配对清单，为每条训练轨迹匹配一段生成的人类 RGB 示范视频，按 12 FPS 采样后作为策略的上下文输入。2,100 条训练轨迹共匹配 **852 段不同的视频**，多条机器人轨迹可以共用同一段示范。[官方配对清单](https://huggingface.co/datasets/Robbyant-Research/HumanGen/blob/971d12e942bf101c0d47716f928b1c044d02ac71/icl_configs/ICL_config_robotwin.json)
+
+## 联合训练设置
+
 | 联合训练设置 | 取值 |
 | --- | --- |
 | 批量 | 8 张 GPU × 每卡 8 个样本，梯度累积 1 次，全局 batch 64 |
