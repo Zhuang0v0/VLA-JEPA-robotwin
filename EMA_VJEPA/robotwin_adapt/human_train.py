@@ -48,7 +48,7 @@ def validate_settings(settings):
     """Reject accidental changes to the agreed first human-input experiment."""
     fixed = dict(human_mode='native_video', human_fps=12, action_horizon=50,
                  execute_steps=32, video_frames=8, world_action_token_count=28,
-                 world_context='causal_prefix', wm_loss_weight=0.1,
+                 wm_loss_weight=0.1,
                  tail_padding='repeat_last', padding_supervision='repeat_last_hold_target',
                  trainable_parameter_dtype='float32')
     for key, value in fixed.items():
@@ -120,6 +120,11 @@ def validate_settings(settings):
     if settings.get('world_encoder_cuda_graph') and settings.get('train_world_encoder_context'):
         raise ValueError('The frozen CUDA graph is incompatible with a trainable online encoder')
     momentum = settings.get('world_ema_momentum')
+    context = settings.get('world_context')
+    if context not in ('causal_prefix', 'full_clip'):
+        raise ValueError('world_context must be causal_prefix or full_clip')
+    if context == 'full_clip' and momentum is None:
+        raise ValueError('full_clip in human training requires world_ema_momentum')
     if momentum is not None:
         if type(momentum) not in (int, float) or not 0 <= momentum < 1:
             raise ValueError('world_ema_momentum must be in [0, 1)')
@@ -134,7 +139,7 @@ def validate_settings(settings):
     from .training_options import loader_options
     loader_options(settings)
     return dict(predicted_action_horizon=50, execute_steps=32, world_video_frames=8,
-                world_context='causal_prefix', wm_loss_weight=0.1,
+                world_context=context, wm_loss_weight=0.1,
                 world_ema_momentum=momentum,
                 tail_padding='repeat_last', padding_supervision='repeat_last_hold_target',
                 wm_padded_video_supervision='exclude_entire_sample',

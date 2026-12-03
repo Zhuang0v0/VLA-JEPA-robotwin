@@ -1,8 +1,32 @@
 # EMA_VJEPA
 
-RoboTwin 人类示范视频条件联合训练的 EMA 版本。在线 V-JEPA2 编码机器人视频的 2、4、6 帧前缀，EMA 教师编码完整 8 帧。每次成功执行优化器更新后，教师以动量 0.999 跟随在线编码器。
+默认采用原版 VLA-JEPA 的时间错位预测。把机器人三视图的 8 帧按相邻两帧分成 A、B、C、D 四组。在线 V-JEPA2 和 EMA 教师各自编码完整 ABCD，使用两份独立权重。预测器接收在线输出的前三组以及 Qwen 的条件 token，目标取教师输出的后三组。对齐关系为 A 位置预测 B、B 位置预测 C、C 位置预测 D，按位置计算特征 L1。在线编码器参与反向传播，每次成功执行优化器更新后，教师以动量 0.999 跟随在线编码器。[默认训练配置](configs/human_native_12fps_joint_ema_30k.json) · [启动命令与工作记录](docs/VJEPA2_EMA_修改记录_20261203.md)
 
-使用 [EMA 训练配置](configs/human_native_12fps_joint_ema_30k.json)。[修改记录、启动命令与验证结果](docs/VJEPA2_EMA_修改记录_20261203.md)
+| EMA 训练模式 | 在线编码器实际收到的机器人画面 | 教师的目标 |
+| --- | --- | --- |
+| 默认 `full_clip` | 一次收到 ABCD，取输出的 A、B、C 位置 | 一次收到 ABCD，取输出的 B、C、D 位置 |
+| 备用 `causal_prefix` | 分别收到 A、AB、ABC；每次只取最后一个位置 | 同上 |
+
+**默认模式的时间信息。** V-JEPA 视频特征保留双向时间上下文。因此，原版预测器即使带有因果掩码，也无法从 `zA` 里移除编码阶段已经混入的信息。这里的 `zA` 是整段 ABCD 编码后 A 位置的输出，它可能包含来自 B、C、D 的信息。原版使用冻结的视频编码器，一次前向产生输入和目标；这里沿用其切片方式，使用可训练的在线编码器和单独的 EMA 教师。[原版切片与损失](https://github.com/ginwind/VLA-JEPA/blob/ec907778b4af46a45742baf5ebfb2e055560346e/starVLA/model/framework/VLA_JEPA.py#L165-L196)
+
+**作者的解释。** 作者说明，避免未来信息进入的是 VLM 产生的潜在动作条件。视觉分支沿用预训练视频编码器的双向注意力，以保留连续运动信息。作者报告，把各帧拆开独立编码后，下游表现变差。这项比较考察的是逐帧编码，不能据此判定整段编码优于保留过去信息的前缀编码。[作者在 issue #29 中的两次回应](https://github.com/ginwind/VLA-JEPA/issues/29)
+
+**备用方案。** 第一道题中，在线编码器只看 A 算出特征，这次前向根本没收到 B、C、D 的像素；目标使用 EMA 教师看完整段后给出的 `zB`。后两道题依次由 AB、ABC 提供输入。复用同一训练命令，把 `--config` 指向下方备用配置即可。两种配置使用不同的输出目录，使用相同的训练起点、种子和 EMA 动量。[备用训练配置](configs/human_native_12fps_joint_ema_prefix_30k.json)
+
+## GitHub 已发布版本核验（2026-12-03）
+
+核对本仓库全部 6 个远端分支的提交、正式配置及其编码入口。下表列出各分支自己的训练配方，所有这些配方都以完整片段的后续位置作为监督目标。
+
+| 分支 / 正式配方 | 送入预测器的视觉特征 | V-JEPA2 的更新方式 |
+| --- | --- | --- |
+| [main / RoboTwin](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/a2be043bc85ff6eb4cd11b5c8b48eb7d3c7c4c1b/cluster/hanhai/full.yaml#L8) | A、AB、ABC 前缀 | 冻结 |
+| [K50/H32 机器人基线](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/4c9aa20d197188f4acfcd2b0681150f56f7ae944/configs/robotwin_h50_exec32.yaml#L10) | 前缀 | 冻结 |
+| [K50/H32 人类示范](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/d883186a3800c4917f8b52f8701bede502b1e888/configs/human_native_12fps_formal.yaml#L20) | 前缀 | 冻结 |
+| [LeRobot EEF16](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/4b99c0dceba4e6480a31c6d6035f2dd3b296bfd8/lerobot_robotwin_finetune/policy_setup.py#L136-L164) | 适配器显式设置 `causal_world_model_context=True`，双腕视频按前缀编码 | 冻结 |
+| [机器人与人类示范联合 30k](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/9fca6d650f68ee69dbaea07177445040e43c6392/configs/human_native_12fps_joint_30k.json#L21-L57) | 前缀 | 在线编码器可训练，目标分支停止梯度，两侧共享权重 |
+| [EMA 首次发布](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/31cac0fd008b80352ee0960d12d96f70335abd11/EMA_VJEPA/configs/human_native_12fps_joint_ema_30k.json#L21-L58) → 当前 EMA 目录 | 首版为前缀；本版默认整段，可切换前缀 | 在线编码器可训练，目标编码器独立做 EMA |
+
+仓库还保留了 `legacy` 路径：冻结编码器整段编码一次，再将同一输出错位切片。绕开 RoboTwin 配置、直接使用缺少 `context_mode` 的旧框架入口会回退到该路径。表格描述的是已提交的训练配置；具体历史作业可用运行目录的 `model_config.json` 再核对。[框架回退值](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/a2be043bc85ff6eb4cd11b5c8b48eb7d3c7c4c1b/starVLA/model/framework/VLA_JEPA.py#L190) · [两条编码路径](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/a2be043bc85ff6eb4cd11b5c8b48eb7d3c7c4c1b/robotwin_adapt/world_model.py#L15-L36)
 
 ## 原联合训练基线
 

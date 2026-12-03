@@ -15,17 +15,23 @@ from robotwin_adapt.world_model import EMAVisionTarget, encode_world_states, wor
 
 
 class WorldEMATests(unittest.TestCase):
-    def test_experiment_changes_only_teacher_and_output_paths(self):
+    def test_experiment_uses_full_clip_with_optional_prefixes(self):
         configs = Path(__file__).resolve().parents[1] / 'configs'
         baseline = json.loads((configs / 'human_native_12fps_joint_30k.json').read_text())
         ema = json.loads((configs / 'human_native_12fps_joint_ema_30k.json').read_text())
-        validate_settings(ema)
+        self.assertEqual(validate_settings(ema)['world_context'], 'full_clip')
+        prefix = json.loads((configs / 'human_native_12fps_joint_ema_prefix_30k.json').read_text())
+        self.assertEqual(validate_settings(prefix)['world_context'], 'causal_prefix')
+        self.assertNotEqual(prefix['output'], ema['output'])
+        self.assertEqual({k for k in ema.keys() | prefix.keys() if ema.get(k) != prefix.get(k)},
+                         {'world_context', 'experiment_root', 'output'})
         from omegaconf import OmegaConf
         from robotwin_adapt.runtime import make_model_config
         cfg = make_model_config(OmegaConf.create(ema))
+        self.assertEqual(cfg.framework.vj2_model.context_mode, 'full_clip')
         self.assertEqual(cfg.framework.vj2_model.ema_momentum, ema['world_ema_momentum'])
         changed = {k for k in baseline.keys() | ema.keys() if baseline.get(k) != ema.get(k)}
-        self.assertEqual(changed, {'world_ema_momentum', 'experiment_root', 'output'})
+        self.assertEqual(changed, {'world_context', 'world_ema_momentum', 'experiment_root', 'output'})
         self.assertEqual(ema['world_ema_momentum'], 0.999)
         for invalid in (True, -0.1, 1, float('nan')):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'world_ema_momentum'):
@@ -115,6 +121,41 @@ class WorldEMATests(unittest.TestCase):
         with torch.no_grad():
             _, after = states(teacher)
         self.assertFalse(torch.equal(after, target))
+
+    def test_full_clip_uses_online_abc_and_separate_teacher_bcd(self):
+        from transformers import VJEPA2Config, VJEPA2Model
+
+        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        torch.manual_seed(17)
+        cfg = VJEPA2Config(crop_size=32, patch_size=16, frames_per_clip=8, hidden_size=96,
+                           num_attention_heads=2, num_hidden_layers=1, pred_hidden_size=96,
+                           pred_num_attention_heads=2, pred_num_hidden_layers=1)
+        online = VJEPA2Model(cfg).to(device).eval()
+        teacher = EMAVisionTarget(online.encoder)
+        # Distinct teacher outputs catch accidental reuse of either set of weights.
+        with torch.no_grad():
+            teacher.encoder.layernorm.bias.add_(1.0)
+        pixels = torch.randn(3, 8, 3, 32, 32, device=device, requires_grad=True)
+        def reference(tokens):
+            # Three camera features concatenated per patch, four two-frame groups.
+            return torch.cat(tokens.chunk(3, dim=0), dim=-1).reshape(1, 4, -1, 3 * cfg.hidden_size)
+        with torch.no_grad():
+            abc = reference(online.get_vision_features(pixel_values_videos=pixels))[:, :3].flatten(1, 2)
+            bcd = reference(teacher(pixels))[:, 1:].flatten(1, 2)
+        calls = []
+        def record(module, args, kwargs):
+            calls.append((module is teacher.encoder, kwargs['pixel_values_videos'].shape[1], torch.is_grad_enabled()))
+        with online.encoder.register_forward_pre_hook(record, with_kwargs=True), \
+             teacher.encoder.register_forward_pre_hook(record, with_kwargs=True):
+            context, target = encode_world_states(online, None, None, 3, 'full_clip',
+                prepared_pixels=pixels, train_context=True, target_encoder=teacher)
+        self.assertEqual(calls, [(True, 8, False), (False, 8, True)])
+        torch.testing.assert_close(context, abc)
+        torch.testing.assert_close(target, bcd)
+        self.assertFalse(target.requires_grad)
+        world_prediction_loss(context, target).backward()
+        self.assertTrue(any(p.grad is not None and p.grad.abs().sum() > 0 for p in online.encoder.parameters()))
+        self.assertTrue(all(p.grad is None for p in teacher.parameters()))
 
     @unittest.skipUnless(torch.cuda.is_available(), 'The joint training loop requires CUDA')
     def test_trainer_updates_teacher_once_per_completed_step(self):

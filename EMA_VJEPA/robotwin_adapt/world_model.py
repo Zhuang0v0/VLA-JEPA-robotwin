@@ -1,4 +1,4 @@
-"""Multi-view aggregation with raw-frame-prefix causal context."""
+"""Multi-view world states from full clips or separately encoded causal prefixes."""
 from contextlib import nullcontext
 from copy import deepcopy
 import torch
@@ -61,16 +61,18 @@ def merge_views(encoded, batch, views, temporal):
 
 def world_states_from_pixels(encoder, pixels, batch, views, context_mode, *, train_context=False,
                             target_encoder=None):
-    """pixels=[B*V,T,C,H,W]; causal at tubelet boundaries, not individual frames."""
+    """pixels=[B*V,T,C,H,W]; shift input and target by one tubelet."""
     tubelet = encoder.config.tubelet_size
     frames = pixels.shape[1]
     if frames % tubelet or frames // tubelet < 2:
         raise ValueError('Need at least two complete tubelets')
-    if context_mode not in ('legacy', 'causal_prefix'):
+    if context_mode not in ('legacy', 'causal_prefix', 'full_clip'):
         raise ValueError('Unknown context mode')
     temporal = frames // tubelet
-    if train_context and context_mode != 'causal_prefix':
-        raise ValueError('Online encoder training uses causal prefixes and a stop-gradient target')
+    if train_context and context_mode == 'legacy':
+        raise ValueError('legacy reuses the frozen target for context')
+    if context_mode == 'full_clip' and (target_encoder is None or not train_context):
+        raise ValueError('full_clip requires a trainable online encoder and a separate EMA target')
     # An inference-only cast cached here must not be reused by a trainable prefix.
     target_amp = (torch.autocast(pixels.device.type, enabled=torch.is_autocast_enabled(pixels.device.type),
         dtype=torch.get_autocast_dtype(pixels.device.type), cache_enabled=False) if train_context else nullcontext())
@@ -82,6 +84,10 @@ def world_states_from_pixels(encoder, pixels, batch, views, context_mode, *, tra
     target = merged[:, per_step:]
     if context_mode == 'legacy':
         return merged[:, :-per_step], target
+    if context_mode == 'full_clip':
+        # A separate, differentiable full clip. The teacher supplies only the labels.
+        online = encoder.get_vision_features(pixel_values_videos=pixels)
+        return merge_views(online, batch, views, temporal)[:, :-per_step], target
     contexts = []
     for position in range(temporal - 1):
         prefix = pixels[:, :(position + 1) * tubelet]
