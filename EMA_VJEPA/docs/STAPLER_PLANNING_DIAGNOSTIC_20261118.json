@@ -1,0 +1,151 @@
+{
+  "kind": "expert_planning_diagnostic",
+  "authorizes_training": false,
+  "results": [
+    {
+      "seed": 0,
+      "planner_calls": [
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Failure": 10
+          }
+        }
+      ],
+      "model_id": 1,
+      "contact_point_2": [
+        -0.07560943872080372,
+        0.033391262137217485,
+        0.7812024990001323,
+        0.1637817404316009,
+        0.16378170919305982,
+        0.687877550970524,
+        0.6878775822090653
+      ],
+      "error_type": "AssertionError",
+      "error": "target_pose cannot be None for move action."
+    },
+    {
+      "seed": 1,
+      "planner_calls": [
+        {
+          "arm": "right",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        },
+        {
+          "arm": "right",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        }
+      ],
+      "model_id": 0,
+      "contact_point_2": [
+        0.18386380284412313,
+        -0.08328753909278035,
+        0.7878394961357117,
+        0.6949550185235865,
+        0.695287849695469,
+        0.12969119491663106,
+        0.12958596473318149
+      ],
+      "expert_success": true
+    },
+    {
+      "seed": 2,
+      "planner_calls": [
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        },
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        }
+      ],
+      "model_id": 6,
+      "contact_point_2": [
+        -0.05935737414529587,
+        -0.003929745803291151,
+        0.7761779963970185,
+        0.7062441681040419,
+        0.7066828215484018,
+        0.02998982581850662,
+        0.0303179005670824
+      ],
+      "expert_success": true
+    },
+    {
+      "seed": 3,
+      "planner_calls": [
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        },
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        }
+      ],
+      "model_id": 2,
+      "contact_point_2": [
+        -0.018701806491838814,
+        -0.12301170293933002,
+        0.7814319968223572,
+        0.5425241551397897,
+        0.5428497673026832,
+        -0.45344694298194566,
+        -0.45317495642368416
+      ],
+      "expert_success": true
+    },
+    {
+      "seed": 4,
+      "planner_calls": [
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Failure": 1,
+            "Success": 9
+          }
+        },
+        {
+          "arm": "left",
+          "candidates": 10,
+          "status_counts": {
+            "Success": 10
+          }
+        }
+      ],
+      "model_id": 6,
+      "contact_point_2": [
+        -0.09305942958800859,
+        0.0489905143965073,
+        0.7761779963970185,
+        0.6740505546053358,
+        0.6745594427631272,
+        0.21276644026569036,
+        0.21296912901170628
+      ],
+      "expert_success": true
+    }
+  ]
+}

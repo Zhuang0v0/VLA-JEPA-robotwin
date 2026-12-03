@@ -1,0 +1,45 @@
+# Independent H50/K32 experiment. Memory/throughput must be measured before full training.
+seed: 42
+manifest: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/data/robotwin_eef/train_manifest.json
+output: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/h50_exec32_pretrain30000_tailpad_fp32/full
+pretrained_checkpoint: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/VLA-JEPA/Pretrain/checkpoints/VLA-JEPA-pretrain.pt
+qwen_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/Qwen3-VL-2B-Instruct
+vjepa_path: /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/models/vjepa2-vitl-fpc64-256
+initialization: partial
+trainable_parameter_dtype: float32
+world_context: causal_prefix
+wm_loss_weight: 0.1
+expected_train_tasks: 43
+video_frames: 8
+action_horizon: 50
+tail_padding: repeat_last
+# The repeated absolute end-effector target teaches a terminal hold; it is synthetic, not observed future.
+padding_supervision: repeat_last_hold_target
+# Preserve the upstream world-action token vocabulary/IDs while extending actuator targets.
+world_action_token_count: 28
+execute_steps: 32
+batch_size: 4
+gradient_accumulation_steps: 5
+expected_world_size: 4
+expected_effective_batch: 80
+num_workers: 2
+multiprocessing_context: spawn
+persistent_workers: true
+prefetch_factor: 1
+pin_memory: false
+max_steps: 30000
+schedule_total_steps: 30000
+schedule_step_offset: 0
+save_every: 1000
+save_first_checkpoint: false
+keep_recent_checkpoints: 2
+checkpoint_milestone_every: 5000
+adapter_warmup_steps: 500
+warmup_steps: 1000
+learning_rate_new: 0.0001
+learning_rate_loaded: 0.00001
+learning_rate_new_prefixes:
+  - action_model.position_embedding.
+weight_decay: 0.01
+max_grad_norm: 1.0
+gradient_checkpointing: true

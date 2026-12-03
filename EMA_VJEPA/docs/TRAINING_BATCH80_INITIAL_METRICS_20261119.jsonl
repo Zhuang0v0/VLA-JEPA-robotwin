@@ -1,0 +1,3 @@
+{"step": 1, "gradient_norm": 1.256864309310913, "update_seconds": 81.08925659605302, "elapsed_seconds": 81.08925659605302, "action_loss": 2.8446123600006104, "wm_loss": 0.20339034497737885}
+{"step": 2, "gradient_norm": 0.9542256593704224, "update_seconds": 41.343160070013255, "elapsed_seconds": 122.43241666606627, "action_loss": 1.62001371383667, "wm_loss": 0.20302775502204895}
+{"step": 3, "gradient_norm": 0.8781282901763916, "update_seconds": 41.70518534211442, "elapsed_seconds": 164.1376020081807, "action_loss": 1.8013925552368164, "wm_loss": 0.2024843543767929}

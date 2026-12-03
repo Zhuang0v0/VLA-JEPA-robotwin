@@ -1,0 +1,19 @@
+{
+  "kind": "synthetic_full_model_gpu_check",
+  "losses": {
+    "action_loss": 0.9805091023445129,
+    "wm_loss": 0.21090082824230194
+  },
+  "gradients_abs_sum": {
+    "qwen_vl_interface": 14961.737892969279,
+    "vj_predictor": 353.89279508461186,
+    "action_model": 749.5724630685618
+  },
+  "prediction_shape": [
+    1,
+    7,
+    16
+  ],
+  "peak_allocated_gib": 13.85892629623413,
+  "robot_control_validated": false
+}

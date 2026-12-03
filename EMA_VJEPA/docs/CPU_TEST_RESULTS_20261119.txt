@@ -1,0 +1,56 @@
+test_failed_replay_never_promotes (test_acceptance_gate.AcceptanceGateTests) ... ok
+test_incomplete_offline_coverage_never_promotes (test_acceptance_gate.AcceptanceGateTests) ... ok
+test_missing_replay_modes_never_promotes (test_acceptance_gate.AcceptanceGateTests) ... ok
+test_valid_evidence_preserves_scope (test_acceptance_gate.AcceptanceGateTests) ... {"accepted_tasks": 43, "accepted_episodes": 43, "manifest": "/tmp/tmp_k2b08j6/train_manifest.json"}
+ok
+test_all_explicit_failures_reject_expert_seed (test_expert_validation.ExpertValidationTests) ... ok
+test_empty_or_unknown_status_is_fatal (test_expert_validation.ExpertValidationTests) ... ok
+test_missing_pose_without_planner_evidence_is_fatal (test_expert_validation.ExpertValidationTests) ... ok
+test_planner_runtime_error_is_not_reclassified (test_expert_validation.ExpertValidationTests) ... ok
+test_valid_pose_unchanged_and_reinstallation_does_not_double_wrap (test_expert_validation.ExpertValidationTests) ... ok
+test_native_quaternion_boundary (test_robotwin_adaptation.ActionTests) ... ok
+test_round_trip_both_arms (test_robotwin_adaptation.ActionTests) ... ok
+test_translation_is_world_axes (test_robotwin_adaptation.ActionTests) ... ok
+test_zero_quaternion_rejected (test_robotwin_adaptation.ActionTests) ... ok
+test_alignment_must_be_verified (test_robotwin_adaptation.DataTests) ... ok
+test_batched_statistics_match_scalar_reference_across_batch_boundary (test_robotwin_adaptation.DataTests) ... ok
+test_cached_dataset_still_checks_loaded_episode (test_robotwin_adaptation.DataTests) ... ok
+test_cached_preflight_preserves_examples (test_robotwin_adaptation.DataTests) ... ok
+test_cached_preflight_rejects_changed_manifest (test_robotwin_adaptation.DataTests) ... ok
+test_cached_preflight_rejects_wrong_counts (test_robotwin_adaptation.DataTests) ... ok
+test_cached_preflight_rejects_wrong_window_recipe (test_robotwin_adaptation.DataTests) ... ok
+test_complete_windows_only (test_robotwin_adaptation.DataTests) ... ok
+test_exact_task_count_required (test_robotwin_adaptation.DataTests) ... ok
+test_future_images_not_policy_inputs_and_anchor_time (test_robotwin_adaptation.DataTests) ... ok
+test_heldout_rejected_before_fit (test_robotwin_adaptation.DataTests) ... ok
+test_manifest_parent_cache_preserves_symlink_resolution (test_robotwin_adaptation.DataTests) ... ok
+test_mmap_episode_directory (test_robotwin_adaptation.DataTests) ... ok
+test_statistics_match_complete_window_targets (test_robotwin_adaptation.DataTests) ... ok
+test_variant_task_name_rejected (test_robotwin_adaptation.DataTests) ... ok
+test_different_seeds_rejected (test_robotwin_adaptation.ScoreTests) ... ok
+test_duplicate_slot_rejected (test_robotwin_adaptation.ScoreTests) ... ok
+test_macro_seed_mean (test_robotwin_adaptation.ScoreTests) ... ok
+test_missing_episode_rejected (test_robotwin_adaptation.ScoreTests) ... ok
+test_confirmed_expert_plan_rejection_can_replace_seed (test_seedbank_failures.SeedBankFailureTests) ... ok
+test_known_unstable_scene_can_reject_seed (test_seedbank_failures.SeedBankFailureTests) ... ok
+test_runtime_error_stops_instead_of_replacing_seed (test_seedbank_failures.SeedBankFailureTests) ... ok
+test_adapted_model_module_imports (test_torch_adaptation.TransferTests) ... /home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/lib/python3.10/site-packages/timm/models/layers/__init__.py:49: FutureWarning: Importing from timm.models.layers is deprecated, please import via timm.layers
+  warnings.warn(f"Importing from {__name__} is deprecated, please import via timm.layers", FutureWarning)
+ok
+test_missing_backbone_fails_closed (test_torch_adaptation.TransferTests) ... ok
+test_partial_transfers_body_but_resets_interfaces (test_torch_adaptation.TransferTests) ... ok
+test_reset_heads_excludes_all_head_weights (test_torch_adaptation.TransferTests) ... ok
+test_resize_nested_images_accepts_integer_and_tuple (test_torch_adaptation.TransferTests) ... ok
+test_same_shape_semantic_interface_still_reset (test_torch_adaptation.TransferTests) ... ok
+test_unexpected_backbone_shape_fails_closed (test_torch_adaptation.TransferTests) ... ok
+test_unindexed_accelerate_cuda_device_selects_current_gpu (test_torch_adaptation.TransferTests) ... ok
+test_unknown_policy_rejected (test_torch_adaptation.TransferTests) ... ok
+test_causal_future_blind_and_past_sensitive (test_torch_adaptation.WorldTests) ... ok
+test_incomplete_tubelet_rejected (test_torch_adaptation.WorldTests) ... ok
+test_merge_keeps_batch_and_view_identity (test_torch_adaptation.WorldTests) ... ok
+test_real_tiny_vjepa_prefix_invariance (test_torch_adaptation.WorldTests) ... ok
+
+----------------------------------------------------------------------
+Ran 48 tests in 36.229s
+
+OK

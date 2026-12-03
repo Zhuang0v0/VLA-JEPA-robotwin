@@ -1,0 +1,4 @@
+1345825.22|bash|4:50|gnode16
+1345825.batch|batch|7:54:49|gnode16
+1345825.extern|extern|7:54:49|gnode16
+GPU-35ad479a-07b7-39b3-82b4-5e9850829e20, NVIDIA A100-SXM4-80GB, 79205 MiB, 0 %

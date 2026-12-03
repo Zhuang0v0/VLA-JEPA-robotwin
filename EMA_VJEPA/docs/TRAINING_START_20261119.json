@@ -1,0 +1,57 @@
+{
+  "checked_at": "2026-11-19T12:24:58",
+  "allocation": "1345825",
+  "host": "gnode16",
+  "source": {
+    "commit": "d2210282738c80ed370b60060724966a014ac8ee",
+    "archive_sha256": "db9c88f3b0f148870fc6a90df05c61a80c31e8bb325ccecab8db0c4d58797d49",
+    "repository": "https://github.com/Zhuang0v0/VLA-JEPA-robotwin"
+  },
+  "state": "RUNNING",
+  "stage": "full",
+  "checks": [
+    "Ran 48 tests in 36.229s"
+  ],
+  "preflight": {
+    "windows": 442679,
+    "episodes": 2143,
+    "tasks": 43,
+    "source_report": "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825/preflight/preflight.json",
+    "source_sha256": "7704be5932d74508a51fe55be6dc635d5a334b86687343fecdf08fd0f6676c2f"
+  },
+  "smoke": {
+    "updates": 2,
+    "metrics": [
+      {
+        "step": 1,
+        "gradient_norm": 6.737380504608154,
+        "update_seconds": 14.089660403085873,
+        "elapsed_seconds": 14.089660403085873,
+        "action_loss": 0.9971576929092407,
+        "wm_loss": 0.20439378917217255
+      },
+      {
+        "step": 2,
+        "gradient_norm": 1.998731255531311,
+        "update_seconds": 9.175647931871936,
+        "elapsed_seconds": 23.26530833495781,
+        "action_loss": 1.007991075515747,
+        "wm_loss": 0.20281878113746643
+      }
+    ],
+    "checkpoint_bytes": 6835456254
+  },
+  "full": {
+    "output": "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/full",
+    "last": {
+      "step": 10,
+      "gradient_norm": 2.1372599601745605,
+      "update_seconds": 9.209665788104758,
+      "elapsed_seconds": 87.46995424898341,
+      "action_loss": 1.1571277379989624,
+      "wm_loss": 0.2046838104724884
+    },
+    "mean_recent_update_seconds": 9.014117509592324,
+    "target_updates": 30000
+  }
+}

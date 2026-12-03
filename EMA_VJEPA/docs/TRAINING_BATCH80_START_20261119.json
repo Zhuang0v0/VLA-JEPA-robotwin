@@ -1,0 +1,47 @@
+{
+  "allocation": "1345825",
+  "host": "gnode16",
+  "source": {
+    "commit": "fd1f051e44286db99753ae310de44869c86745fe",
+    "archive_sha256": "a216ff28a0c7f5bf9df20856f4f120c2f800b27b06e61b206716d94cbc0f2e2f",
+    "repository": "https://github.com/Zhuang0v0/VLA-JEPA-robotwin"
+  },
+  "initialization": "fresh_pretrained_partial",
+  "full_resume": false,
+  "output": "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_batch80_1000ckpt_1345825/full",
+  "stages": {
+    "checks": {
+      "pid": 1409014,
+      "command": [
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/bin/python",
+        "-u",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "started": "2026-11-19T07:32:40.403381+00:00",
+      "exit_code": 0,
+      "ended": "2026-11-19T07:33:33.794930+00:00"
+    },
+    "full": {
+      "pid": 1410751,
+      "command": [
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/bin/python",
+        "-u",
+        "-m",
+        "robotwin_adapt.train",
+        "--config",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_batch80_1000ckpt_1345825/full.yaml",
+        "--preflight-report",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_batch80_1000ckpt_1345825/verified_preflight.json"
+      ],
+      "started": "2026-11-19T07:33:33.797105+00:00"
+    }
+  },
+  "state": "RUNNING",
+  "stage": "full",
+  "updated": "2026-11-19T07:33:33.797130+00:00"
+}

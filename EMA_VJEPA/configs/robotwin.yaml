@@ -1,0 +1,25 @@
+# Proposed starting recipe, not a reproduced or tuned result.
+seed: 42
+manifest: /path/to/robotwin/train_manifest.json
+output: /path/to/runs/robotwin_partial_causal
+pretrained_checkpoint: /path/to/VLA-JEPA/Pretrain/checkpoints/VLA-JEPA-pretrain.pt
+qwen_path: /path/to/Qwen3-VL-2B-Instruct
+vjepa_path: /path/to/vjepa2-vitl-fpc64-256
+initialization: partial  # partial | reset_heads
+world_context: causal_prefix  # causal_prefix | legacy
+wm_loss_weight: 0.1
+expected_train_tasks: 43
+video_frames: 8
+action_horizon: 7
+batch_size: 1
+gradient_accumulation_steps: 8
+num_workers: 0
+max_steps: 30000
+save_every: 1000
+adapter_warmup_steps: 500  # loaded groups have LR=0 during this period
+warmup_steps: 1000
+learning_rate_new: 0.0001
+learning_rate_loaded: 0.00001
+weight_decay: 0.01
+max_grad_norm: 1.0
+gradient_checkpointing: true

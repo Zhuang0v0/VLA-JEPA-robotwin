@@ -1,0 +1,69 @@
+{
+  "allocation": "1345825",
+  "host": "gnode16",
+  "manifest_sha256": "054e1cb038bd289bc1989733b59d0c944bebc04df90e7269e57526dd00aa0957",
+  "control_receipt_sha256": "2ecb62989c77adc29fb560ebe4b09552839412d0a1b4c01d458f5e95d726013f",
+  "gpu_receipt_sha256": "28a5c46b2efd00d1dbadf6a94d7bb472ded264eb3b3b104661fc479fde4247d5",
+  "source": {
+    "commit": "d2210282738c80ed370b60060724966a014ac8ee",
+    "archive_sha256": "db9c88f3b0f148870fc6a90df05c61a80c31e8bb325ccecab8db0c4d58797d49",
+    "repository": "https://github.com/Zhuang0v0/VLA-JEPA-robotwin"
+  },
+  "pid": 1257786,
+  "stages": {
+    "checks": {
+      "started": "2026-11-19T04:20:28.332956+00:00",
+      "command": [
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/bin/python",
+        "-u",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "exit_code": 0,
+      "ended": "2026-11-19T04:21:17.795394+00:00"
+    },
+    "preflight": {
+      "exit_code": 0,
+      "reused_from": "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/verified_preflight.json",
+      "report_sha256": "d8b6f7abd945da56cb6a16c966dca193078806eb6dd0c44375cb861a5f9c5dbd"
+    },
+    "smoke": {
+      "started": "2026-11-19T04:21:18.351975+00:00",
+      "command": [
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/bin/python",
+        "-u",
+        "-m",
+        "robotwin_adapt.train",
+        "--config",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/smoke.yaml",
+        "--preflight-report",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/preflight/preflight.json"
+      ],
+      "exit_code": 0,
+      "ended": "2026-11-19T04:22:50.349328+00:00"
+    },
+    "full": {
+      "started": "2026-11-19T04:22:50.349873+00:00",
+      "command": [
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/eval/envs/model/bin/python",
+        "-u",
+        "-m",
+        "robotwin_adapt.train",
+        "--config",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/full.yaml",
+        "--preflight-report",
+        "/home/dengjjgroup/zhuangxy/vlajepa_context_scaling/robotwin_training/20261119_allocation1345825_v2/preflight/preflight.json"
+      ]
+    }
+  },
+  "state": "STOPPED_BY_USER",
+  "stage": "full",
+  "updated": "2026-11-19T04:22:50.349887+00:00",
+  "stopped_at": "2026-11-19T06:01:32.874851+00:00",
+  "last_step": 632,
+  "reason": "User requested stopping training to benchmark single-GPU memory configurations; no automatic restart."
+}

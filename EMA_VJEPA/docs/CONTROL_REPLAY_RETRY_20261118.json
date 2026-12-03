@@ -1,0 +1,17 @@
+{
+  "checked_at": "2026-11-18T23:05:43+08:00",
+  "source_commit": "04af821def75ce09b2c2a3f09398c4556d0ca87d",
+  "regression_job": 1346146,
+  "regression_tests": 40,
+  "control_job": 1346158,
+  "control_state": "PENDING",
+  "control_reason": "Priority",
+  "control_gpus": 1,
+  "control_time_limit_minutes": 15,
+  "control_output": "control-replay-v2",
+  "accept_job": 1346159,
+  "accept_dependency": "afterok:1346158",
+  "real_smoke_job": 1340934,
+  "real_smoke_reason": "JobHeldAdmin",
+  "full_training_started": false
+}

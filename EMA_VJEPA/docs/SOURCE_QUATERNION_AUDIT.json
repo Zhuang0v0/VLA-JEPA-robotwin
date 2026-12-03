@@ -1,0 +1,27 @@
+{
+  "episodes": 2149,
+  "rows": 458447,
+  "components": {
+    "3": {
+      "minimum": 8.612690180598292e-06,
+      "maximum": 0.9999999403953552,
+      "negative_count": 0
+    },
+    "6": {
+      "minimum": -0.9979397654533386,
+      "maximum": 0.9965288043022156,
+      "negative_count": 18970
+    },
+    "11": {
+      "minimum": 2.3843676899559796e-06,
+      "maximum": 0.9191566109657288,
+      "negative_count": 0
+    },
+    "14": {
+      "minimum": -0.9975601434707642,
+      "maximum": 0.9993830919265747,
+      "negative_count": 16088
+    }
+  },
+  "scope": "Corroborating canonical-scalar sign audit; native convention established from pinned RoboTwin source."
+}
