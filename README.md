@@ -1,84 +1,134 @@
-# VLA-JEPA → RoboTwin：预训练初始化与重新适配
+# VLA-JEPA Legacy · RoboTwin H50/K32
 
-目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
+这里发布 2026 年 12 月 7 日首轮 Legacy 训练的可配置版本。保留完整的 VLA、冻结的 V-JEPA 2 和可训练的 latent world predictor。默认从原始 Pretrain 权重开始，训练 **60,000 次优化器更新**。改训练长度只需改一个数。
 
-## 60k 基线的训练数据
+[训练配置](configs/legacy.yaml) · [训练入口](robotwin_adapt/train.py) · [加速实现](robotwin_adapt/fast_inputs.py) · [VLA-only 消融分支](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-vla-only)
 
-本分支使用 **Robbyant-Research/HumanGen** 发布的 **Simulation ICL（RoboTwin 2.0）** 子集。60k 基线只读取 `robotwin_data/` 的机器人示范：每条轨迹包含任务文字指令、头部与双腕三路 RGB 视频，以及 16 维双臂末端状态和动作。训练使用 **43 个任务的 2,100 条机器人轨迹**，每个训练任务另留 1 条作验证（共 43 条），其余 7 个任务留作未见任务评测。[HumanGen 数据集（训练所用版本）](https://huggingface.co/datasets/Robbyant-Research/HumanGen/tree/971d12e942bf101c0d47716f928b1c044d02ac71) · [60k 训练配置](configs/archived_warmstart60000_20261128.yaml.example)
+## 1. 选择训练长度
 
-上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
-
-
-## 审核与初始化
-
-检查点已有Qwen-VL、V-JEPA2、世界模型预测器及动作模块；**加载张量是初始化，不保证原功能仍然适配**。[代码审核](docs/CODE_REVIEW.md)、[实施方案](docs/ADAPTATION_PLAN.md)。
-
-| 模块 | partial默认实验 | reset_heads对照 |
-|---|---|---|
-| Qwen-VL | 加载预训练，低LR微调 | 同左 |
-| V-JEPA2 | 加载，冻结并eval | 同左 |
-| 世界模型内部Transformer | 加载兼容权重 | 整个预测器重置 |
-| 世界模型两端投影 | 重置；2048维改为3072维 | 随预测器重置 |
-| 动作内部DiT | 加载兼容权重 | 整个动作模块重置 |
-| 动作encoder/decoder/state encoder | 按新语义整模块重置，即使部分张量同形状 | 随动作模块重置 |
-
-三视角固定为high、left wrist、right wrist。单路V-JEPA2输出1024维，拼接后3072维。双臂动作/状态内部各16维，每臂xyz+xyzw四元数+gripper。固定 RoboTwin 版本的原生顺序是 **wxyz**，在数据导入、环境观测、执行命令三个边界显式转换。位置差保留世界坐标轴，旋转差为R_anchor^-1 R_target；训练和部署都以每次重规划当前状态作参考，非Zero-WAM的episode初始参考。
-
-默认WM上下文`causal_prefix`逐tubelet编码原始帧前缀，完整视频只供target；`legacy`可对照。因果性按tubelet边界定义，不是逐原始帧。三视角、动作改造和因果目标都需要重新适配。
-
-## 安装与训练
-
-建议Linux/Python3.10，先按CUDA安装torch2.6.0、torchvision0.21.0，再安装与Python/Torch/CUDA/CXX11 ABI匹配的FlashAttention2。
+在仓库根目录执行。以下命令假设已经有可用的训练环境和单节点 8 卡分配。任选一条训练命令。
 
 ```bash
-python -m pip install -r requirements-robotwin.txt
-python -m pip install -e . --no-deps
+# 沿用 12 月 7 日的 60k 配方
+bash scripts/train.sh
+
+# 从 Pretrain 开始训练 90,000 步，余弦周期也设为 90,000
+bash scripts/train.sh --max-steps 90000
+
+# 只跑原 60k 训练计划的前 30,000 步，保持原来的学习率曲线
+bash scripts/train.sh --max-steps 30000 --schedule-total-steps 60000
 ```
 
-模型和RoboTwin/SAPIEN依赖须单独验证；本版rollout是进程内接口，需要同一环境满足两者。瀚海使用独立 simulator venv，通过搜索路径复用模型环境的 PyTorch；安装 SAPIEN3.0.0b1、mplib0.2.1、CuRobo0.7.6及用户态 Vulkan 加载器。基础导入、34项代码测试和 pip check 已通过；CuRobo 的五个 CUDA 扩展已编译，实际 GPU 导入、RT 渲染及控制仍待分配 GPU 后验证。
+也可以直接改 [configs/legacy.yaml](configs/legacy.yaml) 的 `max_steps`。`schedule_total_steps` 默认引用它。命令行的 `--max-steps` 优先，并自动设置完整周期；若想使用更长周期，同一次命令显式传 `--schedule-total-steps`。步数必须是正整数，不要求是保存间隔的倍数。
 
-准备VLA-JEPA Pretrain、Qwen3-VL-2B-Instruct、vjepa2-vitl-fpc64-256。使用RoboTwin原始RGB/状态/动作，不使用Wan latent。先完成[数据契约](docs/DATA_CONTRACT.md)，再填写`configs/robotwin.yaml`的本地路径。
+**两种 30k 实验的区别**　只给 `--max-steps 30000` 会把余弦衰减压缩到 30k。若要对比过去 60k 训练的中间快照，使用上面的第三条命令。改变调度长度会改变中间更新时的学习率。默认热身仍是 1,000 步，前 500 步已加载参数组的学习率为 0。极短训练仅适合检查流程。
+
+`--max-steps 120000` 会从原始预训练权重重新训练 120k。历史 60k 后重置优化器再续训 60k 是另一组实验。此分支的模型快照不包含优化器和随机数状态。
+
+## 2. 环境与数据
+
+推荐复用原训练环境。新环境先安装匹配 CUDA 的 PyTorch 2.6.0、torchvision 0.21.0，再安装 [Python 依赖](requirements-robotwin.txt) 和匹配 PyTorch、CUDA、Python、C++ ABI 的 FlashAttention 2。仓库不包含模型权重、数据、仿真资产或服务器凭据。
 
 ```bash
-# source显式映射parquet列、相机视频与时间关系；不猜测控制语义。
-python -m robotwin_adapt.prepare_data --source /data/source.json --output /data/robotwin_eef
-python -m robotwin_adapt.train --config configs/robotwin.yaml --preflight-only
-# 为正式训练修改为另一个尚不存在的output目录。
-accelerate launch --num_processes 1 -m robotwin_adapt.train --config configs/robotwin.yaml
+export VLA_ROOT="$HOME/vlajepa_context_scaling"
+export PYTHON_BIN="$VLA_ROOT/eval/envs/model/bin/python"
+# 在其他环境也可以使用 export PYTHON_BIN="$(command -v python)"
+export PREFLIGHT_REPORT="$VLA_ROOT/robotwin_validation/h50_k32_stage_a_20261125_8gpu/preflight_train/preflight.json"
 ```
 
-预检强制43任务、7任务隔离、完整时间窗口，重算训练统计量。公开 HumanGen 数据使用 `convert_humangen` 分片转换为每 episode 的内存映射 `.npy`，保留 NPZ 小样本接口。视频 PTS、next-state 标签关系和动作往返逐轨迹检查；源视频损坏须核对官方 SHA、第二解码器及明确清单，整条轨迹过滤并记录。流程见[数据契约](docs/DATA_CONTRACT.md)。
+训练启动脚本开启离线加载。默认需要下列文件和目录，均相对 `VLA_ROOT`。路径不同可复制 YAML 并设置 `export CONFIG=/path/to/my.yaml`。
 
-配置中的30K更新、LR、batch与warmup是待验证起点，不是论文复现配方。每次运行保存模型配置、统计量、源权重哈希与加载/重置清单。当前`.pt`只保存模型快照，不含优化器续训状态，不提供精确resume。
+| 路径 | 用途 |
+| --- | --- |
+| `models/VLA-JEPA/Pretrain/checkpoints/VLA-JEPA-pretrain.pt` | 原始预训练权重 |
+| `models/Qwen3-VL-2B-Instruct` | 视觉语言骨干与 tokenizer |
+| `models/vjepa2-vitl-fpc64-256` | 冻结视频编码器与处理器 |
+| `robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json` | 训练清单，含任务、指令、轨迹路径及数据契约 |
 
-## 评测
+使用 HumanGen Simulation ICL 的 RoboTwin 2.0 机器人示范。原始划分共 43 个训练任务、2,100 条轨迹和 448,611 个训练窗口，另留 7 个未见任务。加载器接受每条轨迹的 NPY 目录或 NPZ 包，字段为 `state`、`action`、`timestamp`、`cam_high`、`cam_left_wrist`、`cam_right_wrist`。RGB 为 uint8，状态和动作为双臂 16 维绝对末端位姿与夹爪，四元数顺序 xyzw。详见 [数据检查](robotwin_adapt/data.py)。
 
-参考 [Zero-WAM协议](https://github.com/robbyant-research/Zero-WAM)，模型仍为VLA-JEPA。安装RoboTwin `2eeec322`和资产，按Zero-WAM INSTALL安装stamp_seal、move_stapler_pad两个成功判据文件。driver核对版本和文件hash，不自行覆盖模拟器。
+### 启动前检查
 
 ```bash
-python -m robotwin_adapt.eval_robotwin prepare-seeds \
-  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
-  --bank /results/seed_bank.json --seeds 0 1 2 --trials 100
+# 只打印解析后的计划和最终快照位置，不加载模型、数据，不创建输出目录
+"$PYTHON_BIN" -m robotwin_adapt.train --config "${CONFIG:-configs/legacy.yaml}" --max-steps 90000 --print-plan
 
-python -m robotwin_adapt.eval_robotwin rollout \
-  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
-  --bank /results/seed_bank.json --run /runs/robotwin_partial_causal \
-  --checkpoint /runs/robotwin_partial_causal/step-30000.pt \
-  --records /results/partial_causal.jsonl --execute-steps 1
-
-python -m robotwin_adapt.summarize --records /results/partial_causal.jsonl \
-  --accepted-seeds /results/seed_bank.json --output /results/summary.json
+# 可选。没有原预检报告时，重新生成数据统计
+unset PREFLIGHT_REPORT
+"$PYTHON_BIN" -m robotwin_adapt.train --config "${CONFIG:-configs/legacy.yaml}" --preflight-only
 ```
 
-共享expert有效初态与固定文字指令bank。0/1/2是本项目选定seed，不声称论文列明了该值。正式每模型7×3×100=2100回合；重复任务、缺失回合、初态不同均报错。先算每seed任务宏平均，再报告跨seed均值与总体标准差(ddof=0)。
+复用已有报告时会校验清单 SHA-256、数据契约、任务、窗口和补齐统计。若创建了新报告，可把 `PREFLIGHT_REPORT` 指向打印目录下的 `preflight.json`。也可不设置此变量，在训练开始时计算统计。预检目录带 `-preflight` 后缀。
 
-固定文字清单、执行步长1与文字条件均须声明，不与Zero-WAM人类演示主结果混称同条件。模型运行错误不可静默换seed，修复后完整重跑。
+### 多节点训练
 
-## 验证
+启动脚本只在已有分配中运行，不申请或取消作业。先检查节点、可见 GPU 和剩余时间。每节点启动一个 torchrun 进程，总计 8 个训练进程。12 月 7 日使用两节点、每节点 4 张 A100。
+
+```bash
+export NNODES=2
+export MASTER_ADDR="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)"
+export MASTER_PORT=29678
+srun --nodes=2 --ntasks=2 --ntasks-per-node=1 --cpus-per-task=32 \
+  --cpu-bind=none --gres=gpu:a100:4 --kill-on-bad-exit=1 \
+  bash scripts/train.sh --max-steps 90000
+```
+
+回到单节点时取消设置 `NNODES`、`MASTER_ADDR` 和 `NODE_RANK`。短测可加 `--benchmark-updates 5`，真实执行 5 次更新，前 2 次不计时，写入独立的 `-benchmark` 目录，不保存权重。短测使用独立采样生成器，不应用它替代正式训练。
+
+## 3. 12 月 7 日实验配置
+
+| 项目 | 默认值 |
+| --- | --- |
+| 初始化 | seed 42，Pretrain partial 迁移，动作与状态接口、世界模型输入输出投影重置 |
+| 动作策略 | Qwen3-VL-2B-Instruct、DiT-B、当前三路 224×224 RGB、语言指令、16 维状态 |
+| 查询与预测 | 保留 28 种 latent token，实际用 3 组 × 8 个，另有 32 个动作 query。预测 50 步，闭环执行最多 32 步 |
+| 动作监督 | 相对当前状态的末端目标。轨迹末尾重复最后一个绝对目标并继续监督。flow matching 每条样本重复 4 次，推理 4 步 |
+| 世界模型 | 三视角，8 帧，tubelet 大小 2。Legacy 一次编码整段，用前 3 个状态预测后 3 个状态。含补齐视频帧的样本不贡献世界模型损失 |
+| 目标函数 | `action_loss + 0.1 × world_L1`。日志的 `wm_loss` 已乘权重 |
+| 批大小 | 8 卡 × 每卡 16 × 梯度累积 1，全局 128。每进程 2 个常驻数据 worker，预取因子 1 |
+| 优化器 | AdamW，β=(0.9, 0.95)，weight decay 0.01，全局梯度裁剪 1.0 |
+| 学习率 | 已加载组峰值 1e-5，新组峰值 1e-4，动作位置嵌入使用新组学习率。线性热身乘余弦系数，余弦下限为峰值的 10% |
+| 精度 | 可训练参数 FP32，骨干 BF16 自动混合精度，动作头 FP32，开启梯度检查点，禁用训练 KV cache |
+
+[模型模板](scripts/configs/vlajepa_libero_ft.yaml) 继承上游字段，RoboTwin 由 [runtime.py](robotwin_adapt/runtime.py) 覆盖为 H50。训练实际使用 `configs/legacy.yaml` 的步数和优化器参数。动作头中的 `repeated_diffusion_steps: 8` 是历史字段，前向读取 `trainer` 下的值，缺省为 4。
+
+## 4. 加速优化
+
+默认 `CAUSAL_FAST_INPUTS=1`。这是历史环境变量名，实际世界模型模式由 `world_context: legacy` 决定。
+
+- [后台预处理](robotwin_adapt/fast_inputs.py) 并行准备下一批 Qwen 输入和视频像素，在 CPU 提前定位 query，使用锁页内存与非阻塞传输。
+- [CUDA Graph](branch_snapshot/frozen_world_graph.py) 在 DDP 包装前预热并捕获冻结、处于 eval 模式的 V-JEPA 编码器。固定批大小、输入形状和精度，重放后克隆结果，避免覆盖反向传播依赖的张量。
+- [RoPE 缓存](branch_snapshot/vj2_modules.py) 在预测器中复用相同几何网格的旋转因子。缓存不进入模型权重。未对动作损失或预测目标做近似。
+
+单节点可用 `CAUSAL_FAST_INPUTS=0 bash scripts/train.sh --output "$VLA_ROOT/robotwin_training/legacy-eager-test" --benchmark-updates 5` 检查普通路径。比较速度时保持硬件、批大小和预热一致。历史 8 卡 Legacy 训练曾观察到约 2.98 秒/步，含快照写盘。该数字来自历史运行，未在本次发布中重新测量。
+
+## 5. 保存、评测与消融
+
+默认输出为 `$VLA_ROOT/robotwin_training/legacy_h50_k32/steps-N-schedule-S-seed-42`，其中 N 是更新数，S 是调度长度。可用 `--output /path/to/new-run` 指定新目录。已有目录会报错退出。每 1,000 步及最后一步原子发布 `step-N.pt`，保留最近两份和每 5,000 步的里程碑。即使 N 不是 1,000 的整数倍也会保存。权重保持完整的原始 state_dict 格式。
+
+- `settings.yaml`、`runtime-rank*.json`、`initialization-rank*.json` 记录实际训练参数、加载与重置清单及来源哈希。
+- `statistics.json`、`model_config.json` 与对应权重一起用于评测。换机器时可设置 `VLA_QWEN_PATH` 和 `VLA_VJEPA_PATH` 指向同版模型。
+- `metrics.jsonl` 记录损失和学习率，`checkpoints.jsonl` 记录已发布的快照。训练不会自动发起闭环评测。
+
+沿用历史 H50 的 [FP32 评测加载器](h50_policy_runtime.py)。完整权重按保存精度严格加载，推理只把 Qwen 和动作头放到 GPU。原通用评测入口仍可用。以下示例需要同时具备模型依赖、RoboTwin 版本前缀 `2eeec322`、仿真资产和 Zero-WAM 对应的成功条件文件。把 `ROBOTWIN`、`ZERO_WAM` 设为实际目录。
+
+```bash
+RUN="$VLA_ROOT/robotwin_training/legacy_h50_k32/steps-90000-schedule-90000-seed-42"
+common=(--robotwin-root "$ROBOTWIN" --zero-wam-root "$ZERO_WAM" --bank bank.json)
+# 首次生成。已具备相同协议的场景库时跳过
+python -m robotwin_adapt.eval_robotwin prepare-seeds "${common[@]}" --seeds 0 --trials 50
+python -m robotwin_adapt.eval_robotwin rollout "${common[@]}" --h50-fp32 \
+  --run "$RUN" --checkpoint "$RUN/step-90000.pt" --execute-steps 32 --records legacy-90000.jsonl
+```
+
+示例默认 7 个未见任务。对比 JEPA 监督收益时，统一使用 [VLA-only 分支的配对评测入口](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-vla-only#配对闭环评测) 分别评两组。它会记录额外的配对校验字段，不要混用两套驱动生成的结果文件。两组应取相同训练步数、学习率周期、训练集、初始预训练权重、场景和指令。此实验只能衡量机器人微调阶段的 JEPA 监督。
+
+## 6. 来源与回归验证
+
+以 [H50 基线 4c9aa20](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/commit/4c9aa20d197188f4acfcd2b0681150f56f7ae944) 为共同历史，依据本地 `b46d6d8` 训练源码归档、12 月 5 日加速补丁和 12 月 7 日 Legacy 切换记录还原。发布范围为 H50 训练、评测和测试。去除了历史作业号、切换控制器及机器专属路径。
 
 ```bash
 python -m unittest discover -s tests -v
-python -m compileall -q robotwin_adapt starVLA tests
 ```
 
-动作往返、任务隔离、时间窗口、拼接、初始化与未来扰动测试通过，只证明对应机制，不代表已训练或已完成模拟器闭环。
+[步数测试](tests/test_step_plan.py) 覆盖默认值、CLI 与 YAML、超出 60k 的计划、非法值、提前停止和最终快照。合成数据与小模型运行真实优化循环，对比同一调度前缀的权重，并通过 H50 加载器严格读回。[加速测试](tests/test_acceleration.py) 检查缓存前后注意力输出与梯度、预取顺序及最后一批。CPU 测试不覆盖多机通信、真实 GPU 图捕获和仿真成功率。

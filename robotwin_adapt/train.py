@@ -21,24 +21,37 @@ import socket
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--config', required=True)
+    parser.add_argument('--config', default=str(Path(__file__).resolve().parents[1] / 'configs/legacy.yaml'))
+    parser.add_argument('--max-steps', type=int, help='Optimizer updates. By default the cosine schedule follows this value.')
+    parser.add_argument('--schedule-total-steps', type=int, help='Optional longer LR schedule for a prefix experiment')
+    parser.add_argument('--output', help='New output directory, never overwritten')
+    parser.add_argument('--print-plan', action='store_true', help='Print resolved settings without loading data, weights or GPUs')
     parser.add_argument('--preflight-only', action='store_true', help='Validate split/data/stats; no model or GPU required')
     parser.add_argument('--preflight-report', help='Reuse validated statistics and episode lengths for this exact manifest')
     parser.add_argument('--benchmark-updates', type=int, default=0, help='Stop after this many real updates and report memory/timing without saving model snapshots')
     parser.add_argument('--benchmark-warmup', type=int, default=2, help='Exclude initial updates from benchmark timing')
     args = parser.parse_args()
-    settings = OmegaConf.load(args.config)
+    from .step_plan import resolve_settings
+    try:
+        settings = resolve_settings(OmegaConf.load(args.config), args)
+    except ValueError as exc:
+        parser.error(str(exc))
     execution_recipe = validate_execution_recipe(settings)
     tail_padding = settings.get('tail_padding', 'drop')
     schedule_offset = settings.get('schedule_step_offset', 0)
     schedule_total_steps = settings.get('schedule_total_steps', settings.max_steps)
-    if schedule_offset < 0 or schedule_total_steps < 1 or schedule_offset + settings.max_steps > schedule_total_steps:
-        parser.error('LR schedule must cover all updates after the configured schedule offset')
     output = Path(settings.output)
     if args.benchmark_updates < 0 or args.benchmark_warmup < 0:
         parser.error('Benchmark update counts must be nonnegative')
     if args.benchmark_updates and (args.preflight_only or args.benchmark_updates <= args.benchmark_warmup or args.benchmark_updates > settings.max_steps):
         parser.error('Benchmark needs warmup < updates <= max_steps and cannot be preflight-only')
+    fast = os.environ.get('CAUSAL_FAST_INPUTS', '1' if settings.world_context == 'legacy' else '0') == '1'
+    if args.print_plan:
+        print(json.dumps(dict(settings=OmegaConf.to_container(settings, resolve=True),
+                              fast_inputs=fast, benchmark_updates=args.benchmark_updates,
+                              final_snapshot=None if (args.preflight_only or args.benchmark_updates)
+                              else str(output / f'step-{settings.max_steps}.pt')), indent=2))
+        return
     def statistics_progress(values):
         print(json.dumps({'phase': 'fit_statistics', **values}), flush=True)
     print(json.dumps({'phase': 'starting', 'output': str(output),
@@ -80,7 +93,7 @@ def main():
             settings.video_frames, settings.action_horizon, settings.expected_train_tasks,
             progress=statistics_progress, tail_padding=tail_padding)
         (output / 'statistics.json').write_text(json.dumps(stats, indent=2))
-        OmegaConf.save(settings, output / 'settings.yaml')
+        OmegaConf.save(settings, output / 'settings.yaml', resolve=True)
         (output / 'provenance.json').write_text(json.dumps({'manifest_sha256': sha256_file(settings.manifest),
             'upstream': 'ec907778b4af46a45742baf5ebfb2e055560346e',
             'initialization_only': True, 'human_demonstrations': False,
@@ -116,7 +129,7 @@ def main():
             output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
     model.vj_encoder.requires_grad_(False)
     if settings.gradient_checkpointing:
-        if accelerator.num_processes > 1:
+        if accelerator.num_processes > 1 or args.benchmark_updates:
             model.qwen_vl_interface.model.gradient_checkpointing_enable(
                 gradient_checkpointing_kwargs={'use_reentrant': False})
         else:
@@ -140,7 +153,7 @@ def main():
         betas=(0.9, 0.95), weight_decay=settings.weight_decay)
     assert_optimizer_precision(optimizer, parameter_dtype)
     assert not optimizer.state, 'Warmstart optimizer must start empty'
-    runtime = dict(rank=accelerator.process_index, local_rank=accelerator.local_process_index,
+    runtime = dict(fast_inputs=fast, max_steps=settings.max_steps, rank=accelerator.process_index, local_rank=accelerator.local_process_index,
         world_size=accelerator.num_processes, pid=os.getpid(), host=socket.gethostname(),
         cuda_device=str(accelerator.device),
         device_uuid=str(torch.cuda.get_device_properties(torch.cuda.current_device()).uuid),
@@ -158,7 +171,12 @@ def main():
             raise ValueError('Training world size differs from the configured allocation')
         if runtime['effective_batch'] != settings.get('expected_effective_batch', 80):
             raise ValueError('Training effective batch differs from the configured recipe')
+    if fast:
+        from .fast_inputs import setup
+        prepared=setup(model,dataset,settings.batch_size,accelerator.device)
     model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
+    if not len(loader):
+        raise ValueError('Distributed loader has no complete global batch')
     optimizer.zero_grad()
     step = epoch = 0
     log = output / 'metrics.jsonl'
@@ -175,7 +193,8 @@ def main():
     while step < limit_updates:
         if hasattr(loader, 'set_epoch'):
             loader.set_epoch(epoch)
-        for examples in loader:
+        batches=prepared.batches(loader,accelerator.device) if fast else ((ex,{}) for ex in loader)
+        for examples,extra in batches:
             with accelerator.accumulate(model):
                 schedule_step = schedule_offset + step
                 progress = min(schedule_step / max(schedule_total_steps, 1), 1)
@@ -184,7 +203,7 @@ def main():
                     group['lr'] = group['base_lr'] * factor
                     if group['loaded'] and schedule_step < settings.adapter_warmup_steps:
                         group['lr'] = 0.0
-                losses = model(examples=examples)
+                losses = model(examples=examples,**extra)
                 loss = losses['action_loss'] + losses['wm_loss']
                 if not torch.isfinite(loss):
                     raise FloatingPointError('Non-finite training loss')
@@ -209,9 +228,17 @@ def main():
                     **{key: accelerator.reduce(value.detach(), reduction='mean').item() for key, value in losses.items()}}
                 last_update = now
                 if args.benchmark_updates:
-                    metrics.update(peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
+                    metrics.update(wall=time.time(),peak_allocated_gib=torch.cuda.max_memory_allocated()/1024**3,
                                    peak_reserved_gib=torch.cuda.max_memory_reserved()/1024**3)
                     benchmark_metrics.append(metrics)
+                if args.benchmark_updates:
+                    from hashlib import sha256
+                    sample_order=sha256()
+                    for ex in examples:
+                        sample_order.update(ex['lang'].encode())
+                        sample_order.update(ex['state'].tobytes())
+                        sample_order.update(ex['action'].tobytes())
+                    metrics['sample_digest']=sample_order.hexdigest()
                 metrics.update(rank=accelerator.process_index, world_size=accelerator.num_processes,
                     source_checkpoint_step=report.get('source_checkpoint_step'), new_run_step=step,
                     schedule_step=schedule_offset + step,
@@ -238,6 +265,13 @@ def main():
                     break
         epoch += 1
     if args.benchmark_updates and accelerator.is_main_process:
+        import hashlib
+        h=hashlib.sha256()
+        for name,tensor in accelerator.unwrap_model(model).named_parameters():
+            if tensor.requires_grad:
+                h.update(name.encode())
+                h.update(memoryview(tensor.detach().cpu().contiguous().numpy()).cast('B'))
+        (output/'trainable.sha256').write_text(h.hexdigest())
         measured = benchmark_metrics[args.benchmark_warmup:]
         durations = [row['update_seconds'] for row in measured]
         effective_batch = settings.batch_size * settings.gradient_accumulation_steps * accelerator.num_processes

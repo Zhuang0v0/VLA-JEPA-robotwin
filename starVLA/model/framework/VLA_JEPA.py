@@ -1,6 +1,6 @@
 # Copyright 2025 starVLA community. All rights reserved.
 # Licensed under the MIT License, Version 1.0 (the "License");
-# Implemented by [Junqiu YU / Fudan University] in [2025]. 
+# Implemented by [Junqiu YU / Fudan University] in [2025].
 # Design and Merged by [Jinhui YE / HKUST University] in [2025].
 """
 Qwen-GR00T Framework
@@ -92,7 +92,7 @@ class VLA_JEPA(baseframework):
         self.future_action_window_size = config.framework.action_model.future_action_window_size
         self.past_action_window_size = config.framework.action_model.past_action_window_size
         self.chunk_len = self.past_action_window_size + 1 + self.future_action_window_size
-        
+
         self.vj_encoder = AutoModel.from_pretrained(self.config.framework.vj2_model.base_encoder)
         self.vj_processor = AutoVideoProcessor.from_pretrained(self.config.framework.vj2_model.base_encoder)
         self.vj_encoder.requires_grad_(False)
@@ -118,7 +118,7 @@ class VLA_JEPA(baseframework):
 
         self.embodied_replace_prompt = "".join([embodied_action_token * self.config.framework.vj2_model.num_embodied_action_tokens_per_instruction])
 
-    def expand_tokenizer(self, 
+    def expand_tokenizer(self,
                          tokenizer: AutoTokenizer,
                          special_action_token: str = "<|action_{}|>",
                          max_action_tokens: int = 32,
@@ -131,9 +131,9 @@ class VLA_JEPA(baseframework):
                 added = tokenizer.add_tokens([action_token_i], special_tokens=True)
                 if added == 0:
                     logger.warning(f"Warning: 0 tokens added (they may already exist) action_token_i: {action_token_i}.")
-            action_token_id = tokenizer.convert_tokens_to_ids(action_token_i)    
+            action_token_id = tokenizer.convert_tokens_to_ids(action_token_i)
             action_token_ids.append(action_token_id)
-        
+
         if embodied_action_token not in tokenizer.get_vocab():
             added = tokenizer.add_tokens([embodied_action_token], special_tokens=True)
             if added == 0:
@@ -156,42 +156,58 @@ class VLA_JEPA(baseframework):
 
         """
         batch_images = [example["image"] for example in examples]  # [B, [PIL.Image]]
-        batch_videos = [example["video"] for example in examples]  #  [B, V, T, H, W, 3]
+        prepared_pixels = kwargs.get("prepared_world_pixels")
         instructions = [example["lang"] for example in examples]  # [B, str]
         actions = [example["action"]for example in examples] if "action" in examples[0] else None # label [B， len, 7]
-        
+
         state = [example["state"] for example in examples] if "state" in examples[0] else None  # [B, 1, state_dim]
 
-        batch_videos = np.stack(batch_videos)  #  [B, V, T, H, W, 3]
-        batch_videos = batch_videos.transpose(0,1,2,5,3,4)  # [B, V, T, 3, H, W]
+        views = self.config.framework.vj2_model.get("num_views", 2)
+        if prepared_pixels is None:
+            batch_videos = np.stack([example["video"] for example in examples]).transpose(0,1,2,5,3,4)
+            frames = batch_videos.shape[2]
+        else:
+            frames = self.config.framework.vj2_model.num_frames
+            if (prepared_pixels.ndim != 5 or tuple(prepared_pixels.shape[:3]) != (len(examples)*views,frames,3)
+                    or prepared_pixels.dtype != torch.float32
+                    or prepared_pixels.device.type not in ("cpu", "cuda")
+                    or (prepared_pixels.is_cuda and prepared_pixels.device != self.vj_encoder.device)):
+                raise ValueError(f"Invalid V-JEPA pixels {prepared_pixels.shape}, {prepared_pixels.dtype}, {prepared_pixels.device}")
         video_padding_masks = None
         if any('video_padding_mask' in example for example in examples):
             video_padding_masks = np.stack([example.get('video_padding_mask',
-                np.zeros(batch_videos.shape[2], dtype=bool)) for example in examples])
-            if video_padding_masks.shape != (len(examples), batch_videos.shape[2]):
-                raise ValueError('Video padding masks must cover every frame of each clip')
+                np.zeros(frames,dtype=bool)) for example in examples])
+            if video_padding_masks.shape != (len(examples),frames):
+                raise ValueError("Video padding masks must cover every frame of each clip")
 
-        # Step 1: QWenVL input format
-        if actions is not None:
-            qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
-                images=batch_images, 
-                instructions=instructions,
-                prompt_replace_dict={"{actions}":self.replace_prompt, "{e_actions}":self.embodied_replace_prompt},
-                prompt_template=self.config.datasets.vla_data.get("CoT_prompt", "")) 
+        prepared_qwen = kwargs.get("prepared_qwen")
+        if prepared_qwen is not None:
+            qwen_inputs = prepared_qwen
+            action_indices, embodied_action_indices = kwargs["prepared_positions"]
         else:
-            qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
-                images=batch_images, 
-                instructions=instructions,
-                prompt_replace_dict={"{actions}":self.replace_prompt},
-                prompt_template=self.config.datasets.video_data.get("CoT_prompt", ""))
-        
-        action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor(self.action_token_ids, device=qwen_inputs['input_ids'].device))
-        action_indices = action_indices.nonzero(as_tuple=True)
+            # Step 1: QWenVL input format
+            if actions is not None:
+                qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
+                    images=batch_images,
+                    instructions=instructions,
+                    prompt_replace_dict={"{actions}":self.replace_prompt, "{e_actions}":self.embodied_replace_prompt},
+                    prompt_template=self.config.datasets.vla_data.get("CoT_prompt", ""))
+            else:
+                qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
+                    images=batch_images,
+                    instructions=instructions,
+                    prompt_replace_dict={"{actions}":self.replace_prompt},
+                    prompt_template=self.config.datasets.video_data.get("CoT_prompt", ""))
 
-        embodied_action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor([self.embodied_action_token_id], device=qwen_inputs['input_ids'].device))
-        embodied_action_indices = embodied_action_indices.nonzero(as_tuple=True)
-        
+            action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor(self.action_token_ids, device=qwen_inputs['input_ids'].device))
+            action_indices = action_indices.nonzero(as_tuple=True)
+
+            embodied_action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor([self.embodied_action_token_id], device=qwen_inputs['input_ids'].device))
+            embodied_action_indices = embodied_action_indices.nonzero(as_tuple=True)
+
         with torch.autocast("cuda", dtype=torch.bfloat16):
+            if kwargs.get("last_vocab_position", False):
+                qwen_inputs["logits_to_keep"] = 1
             qwenvl_outputs = self.qwen_vl_interface(
                 **qwen_inputs,
                 output_attentions=False,
@@ -203,15 +219,18 @@ class VLA_JEPA(baseframework):
             B, _, H = last_hidden.shape
             action_tokens = last_hidden[action_indices[0], action_indices[1], :].view(B, -1, H)  # [B, action_len, H]
             embodied_action_tokens = last_hidden[embodied_action_indices[0], embodied_action_indices[1], :].view(B, -1, H)  # [B, action_len, H]
-        
+
             # Robotwin: frozen encoding, explicit views, optional causal prefixes.
             from robotwin_adapt.world_model import encode_world_states, world_prediction_loss
             self.vj_encoder.eval()
-            input_states, gt_states = encode_world_states(
-                self.vj_encoder, self.vj_processor, batch_videos,
-                num_views=self.config.framework.vj2_model.get("num_views", 2),
-                context_mode=self.config.framework.vj2_model.get("context_mode", "legacy"),
-            )
+            context_mode = self.config.framework.vj2_model.get("context_mode", "legacy")
+            if prepared_pixels is None:
+                input_states, gt_states = encode_world_states(
+                    self.vj_encoder, self.vj_processor, batch_videos, views, context_mode)
+            else:
+                from robotwin_adapt.world_model import world_states_from_pixels
+                input_states, gt_states = world_states_from_pixels(
+                    self.vj_encoder, prepared_pixels.to(self.vj_encoder.device), len(examples), views, context_mode)
             predicted_states = self.vj_predictor(
                 input_states,
                 action_tokens
@@ -219,7 +238,7 @@ class VLA_JEPA(baseframework):
 
             teacher_forcing_wm_loss = world_prediction_loss(
                 predicted_states, gt_states, video_padding_masks)
-        
+
         if "action" not in examples[0]:
             return {"wm_loss": teacher_forcing_wm_loss}
 
@@ -241,7 +260,7 @@ class VLA_JEPA(baseframework):
             )
             actions_target_repeated = actions_target.repeat(repeated_diffusion_steps, 1, 1)
             embodied_action_repeated = embodied_action_tokens.float().repeat(repeated_diffusion_steps, 1, 1)
-            
+
             state_repeated = None
             if state is not None:
                 state = torch.tensor(
@@ -284,13 +303,13 @@ class VLA_JEPA(baseframework):
         train_obs_image_size = getattr(self.config.datasets.vla_data, "image_size", None)
         if train_obs_image_size:
             batch_images = resize_images(batch_images, target_size=train_obs_image_size)
-    
+
         # Step 1: QWenVL input format
         qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(
-            images=batch_images, 
+            images=batch_images,
             instructions=instructions,
             prompt_replace_dict={"{actions}":self.replace_prompt, "{e_actions}":self.embodied_replace_prompt})
-        
+
         embodied_action_indices = torch.isin(qwen_inputs['input_ids'], torch.tensor([self.embodied_action_token_id], device=qwen_inputs['input_ids'].device))
         #embodied_action_indices = ~torch.isin(qwen_inputs['input_ids'], torch.tensor(self.action_token_ids, device=qwen_inputs['input_ids'].device))
         embodied_action_indices = embodied_action_indices.nonzero(as_tuple=True)
@@ -316,82 +335,3 @@ class VLA_JEPA(baseframework):
 
         normalized_actions = pred_actions.detach().cpu().numpy()
         return {"normalized_actions": normalized_actions, "embodied_action_tokens": embodied_action_tokens.to(dtype=torch.float32).detach().cpu().numpy()}
-
-
-
-if __name__ == "__main__":
-    from omegaconf import OmegaConf
-    import debugpy
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config_yaml", type=str, default="./starVLA/config/training/starvla_cotrain_oxe.yaml", help="Path to YAML config")
-    args, clipargs = parser.parse_known_args()
-
-    debugpy.listen(("0.0.0.0", 10092))
-    print("🔍 Rank 0 waiting for debugger attach on port 10092...")
-    debugpy.wait_for_client()
-
-    cfg = OmegaConf.load(args.config_yaml)
-    # try get model
-    cfg.framework.qwenvl.base_vlm = "./playground/Pretrained_models/Qwen3-VL-4B-Instruct"
-     
-    model: Qwen_GR00T = Qwen_GR00T(cfg)
-    print(model)
-
-
-
-    # fake sample 
-    image = Image.fromarray(np.random.randint(0, 255, (224, 224, 3), dtype=np.uint8))
-    # Create a sample
-    sample = {
-        "action": np.random.uniform(-1, 1, size=(16, 7)).astype(np.float16), # action_chunk, action_dim
-        "image": [image, image], # two views
-        "lang": "This is a fake for testing.",
-        "state" : np.random.uniform(-1, 1, size=(1, 7)).astype(np.float16), # chunk, state_dim
-    }
-
-    batch  = [sample, sample]  # batch size 2
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = model.to(device)
-    forward_output = model(batch)
-    action_loss = forward_output['action_loss']
-    print(f"Action Loss: {action_loss.item()}")
-
-    # test predict action
-    predict_output = model.predict_action(batch_images=[batch[0]["image"]], instructions=[batch[0]["lang"]], state=[batch[0]["state"]])
-    normalized_actions = predict_output['normalized_actions']
-    print(f"Unnormalized Action: {normalized_actions}")
-
-    # # Advance: try forward model with dataloader
-    # # can be fake sample， but here get from dataloader for simpler
-    # from starVLA.dataloader.lerobot_datasets import get_vla_dataset, collate_fn
-
-    # vla_dataset_cfg = cfg.datasets.vla_data
-    # dataset = get_vla_dataset(data_cfg=vla_dataset_cfg)
-
-    # from torch.utils.data import DataLoader
-
-    # train_dataloader = DataLoader(
-    #     dataset,
-    #     batch_size=2,
-    #     num_workers=1,  # For Debug
-    #     collate_fn=collate_fn,
-    # )
-    # # 
-    # for batch in tqdm(train_dataloader, desc="Processing Batches"):
-    #     batch
-    #     break
-
-    # # try get model
-    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # model = model.to(device)
-    # model(batch)
-
-    # action = model.predict_action(batch_images=[batch[0]["image"]], instructions=[batch[0]["lang"]])
-
-    # # fake state
-    # for ba in batch:
-    #     ba["state"] = ba["action"][0][None]
-
-    # model(batch)
-    # action = model.predict_action(batch_images=[batch[0]["image"]], instructions=[batch[0]["lang"]], state=[batch[0]["state"]])

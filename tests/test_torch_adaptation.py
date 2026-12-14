@@ -91,6 +91,20 @@ class LeakyEncoder:
         return features + features.mean(dim=1, keepdim=True)
 
 class WorldTests(unittest.TestCase):
+    def test_context_ablation_shares_full_clip_shifted_targets(self):
+        encoder = LeakyEncoder()
+        pixels = torch.arange(2 * 3 * 8).float().reshape(6, 8, 1, 1, 1)
+        full = merge_views(encoder.get_vision_features(pixels), 2, 3, 4)
+        for mode, lengths in [('legacy', [8]), ('causal_prefix', [8, 2, 4, 6])]:
+            with self.subTest(mode=mode), patch.object(
+                encoder, 'get_vision_features', wraps=encoder.get_vision_features
+            ) as encode:
+                context, target = world_states_from_pixels(encoder, pixels, 2, 3, mode)
+                self.assertEqual([c.kwargs['pixel_values_videos'].shape[1] for c in encode.call_args_list], lengths)
+                torch.testing.assert_close(target, full[:, 1:])
+                if mode == 'legacy':
+                    torch.testing.assert_close(context, full[:, :-1])
+
     def test_merge_keeps_batch_and_view_identity(self):
         encoded = torch.stack([torch.full((4, 2), 10*batch + view) for batch in range(2) for view in range(3)])
         merged = merge_views(encoded, 2, 3, 2)

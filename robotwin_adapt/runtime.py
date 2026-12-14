@@ -1,5 +1,6 @@
 """One model configuration for training and deployment."""
 import json
+import os
 from pathlib import Path
 from omegaconf import OmegaConf
 
@@ -51,4 +52,9 @@ def build_model(cfg):
     return build_framework(cfg)
 
 def read_saved_config(run):
-    return OmegaConf.create(json.loads((Path(run) / 'model_config.json').read_text()))
+    cfg = OmegaConf.create(json.loads((Path(run) / 'model_config.json').read_text()))
+    if os.environ.get('VLA_QWEN_PATH'):
+        cfg.framework.qwenvl.base_vlm = os.environ['VLA_QWEN_PATH']
+    if os.environ.get('VLA_VJEPA_PATH'):
+        cfg.framework.vj2_model.base_encoder = os.environ['VLA_VJEPA_PATH']
+    return cfg

@@ -1,16 +1,7 @@
 __pycache__/
 *.py[cod]
-.pytest_cache/
 .venv/
-*.egg-info/
-data/
 runs/
-checkpoints/
 *.pt
-*.pth
 *.safetensors
-*.npz
-*.npy
-.env
-.private/
-*.log
+.pytest_cache/

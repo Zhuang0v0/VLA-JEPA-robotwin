@@ -50,7 +50,7 @@ class baseframework(PreTrainedModel):
         """
         Initialize base nn.Module. Subclasses add components.
         """
-        
+
         super().__init__(hf_config)
 
     @classmethod
@@ -228,7 +228,7 @@ class baseframework(PreTrainedModel):
     def get_action_stats(self, unnorm_key=None, norm_stats=None):
         """
         Duplicate stats accessor (retained for backward compatibility).
-        # in future, it will own to policy interface and pack as 
+        # in future, it will own to policy interface and pack as
         """
         if norm_stats ==None:
             norm_stats = self.norm_stats

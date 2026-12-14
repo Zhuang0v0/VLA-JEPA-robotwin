@@ -2,7 +2,7 @@
 
 Requires the pinned simulator and Zero-WAM's two success-condition files.
 Never silently skips model/runtime errors. No simulator rollout has been
-validated by shipping this driver alone; see docs/VALIDATION.md.
+validated by shipping this driver alone.
 """
 import argparse
 import importlib
@@ -175,7 +175,11 @@ def run_bank(options, config, fingerprint):
         raise ValueError('Accepted-seed bank differs from the selected evaluation tasks')
     if getattr(options, 'seed_start', None) is not None and bank.get('seed_start') != options.seed_start:
         raise ValueError('Accepted-seed bank differs from the selected seed start')
-    policy = RobotwinPolicy(options.run, options.checkpoint, options.device)
+    if options.h50_fp32:
+        from h50_policy_runtime import H50Policy
+        policy = H50Policy(options.run, options.checkpoint, options.device)
+    else:
+        policy = RobotwinPolicy(options.run, options.checkpoint, options.device)
     output = Path(options.records)
     # No resume-by-skipping: preserve one independently complete result set.
     with output.open('x') as destination:
@@ -184,7 +188,7 @@ def run_bank(options, config, fingerprint):
             'seed_bank_sha256': sha256_file(options.bank),
             'statistics_sha256': sha256_file(Path(options.run) / 'statistics.json'),
             'model_config_sha256': sha256_file(Path(options.run) / 'model_config.json'),
-            'execute_steps': options.execute_steps, 'condition': 'language_only',
+            'execute_steps': options.execute_steps, 'h50_fp32': options.h50_fp32, 'condition': 'language_only',
         }, indent=2))
         for seed, tasks in bank['accepted_seeds'].items():
             for task, episode_seeds in tasks.items():
@@ -224,6 +228,7 @@ def main():
     parser.add_argument('--run')
     parser.add_argument('--checkpoint')
     parser.add_argument('--records')
+    parser.add_argument('--h50-fp32', action='store_true', help='Use the archived H50 strict FP32 loader')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--execute-steps', type=int, default=1)
     options = parser.parse_args()

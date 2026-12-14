@@ -1,5 +1,5 @@
 run_id: vlajepa_libero_ft
-run_root_dir: /home/dataset-local/VLA-JEPA_runs
+run_root_dir: null
 seed: 42
 trackers:
 - json
@@ -7,7 +7,7 @@ is_debug: false
 framework:
   name: VLA_JEPA
   qwenvl:
-    base_vlm: /home/dataset-assist-0/ginwind/model/Qwen3-VL-2B-Instruct
+    base_vlm: null
     attn_implementation: flash_attention_2
     vl_hidden_dim: 2048
   action_model:
@@ -38,7 +38,7 @@ framework:
       output_dim: 1024
       positional_embeddings: null
   vj2_model:
-    base_encoder: /home/dataset-assist-0/ginwind/model/vjepa2-vitl-fpc64-256
+    base_encoder: null
     num_frames: 8
     depth: 12
     num_heads: 8
@@ -50,7 +50,7 @@ framework:
 datasets:
   vla_data:
     dataset_py: lerobot_datasets
-    data_root_dir: /home/dataset-assist-0/ginwind/FastWAM/data/libero_mujoco3.3.2
+    data_root_dir: null
     data_mix: libero_all
     action_type: delta_qpos
     CoT_prompt: Your task is {instruction}. Infer the temporal dynamics from frames
@@ -62,7 +62,7 @@ datasets:
     with_state: true
 trainer:
   epochs: 100
-  max_train_steps: 120000
+  # The upstream trainer is unused. robotwin_adapt.train reads configs/legacy.yaml only.
   num_warmup_steps: 20000
   save_interval: 10000
   eval_interval: 100
@@ -84,7 +84,7 @@ trainer:
   logging_frequency: 10
   gradient_clipping: 1.0
   gradient_accumulation_steps: 1
-  pretrained_checkpoint: /home/dataset-assist-0/ginwind/model/VLA-JEPA/Pretrain/checkpoints/VLA-JEPA-pretrain.pt
+  pretrained_checkpoint: null
   optimizer:
     name: AdamW
     betas:

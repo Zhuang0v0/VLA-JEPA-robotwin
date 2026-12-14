@@ -1,5 +1,5 @@
 # Copyright 2025 starVLA community. All rights reserved.
-# Licensed under the MIT License, Version 1.0 (the "License"); 
+# Licensed under the MIT License, Version 1.0 (the "License");
 # Implemented by [Jinhui YE / HKUST University] in [2025].
 
 import torch
@@ -11,7 +11,7 @@ from typing import Dict, Optional, List
 from torch.nn.utils.rnn import pad_sequence
 from transformers import BatchFeature
 
-from qwen_vl_utils import process_vision_info
+
 
 
 from accelerate.logging import get_logger
@@ -157,7 +157,7 @@ class _QWen3_VL_Interface(nn.Module):
         #exit()
 
         # if solutions, mask out the solution tokens in labels
-        if solutions is not None: #  here only for fast_tokenizer now. 
+        if solutions is not None: #  here only for fast_tokenizer now.
             action_token_min = _ACTION_TOKEN_MIN # how can we know this range? --> we has other way for this, but is slower see qwenhelix branch
             action_token_max = _ACTION_TOKEN_MAX # here only for fast_tokenizer, see starVLA/model/modules/vlm/tools/add_qwen_special_tokens/README.md
             labels = batch_inputs['input_ids'].clone()
@@ -175,29 +175,8 @@ class _QWen3_VL_Interface(nn.Module):
                     # If no action token is found, mask the entire sequence.
                     seq[:] = IGNORE_INDEX
                     RuntimeWarning (f"action token are on in yout tokenizer, plz see starVLA/model/modules/vlm/tools/add_qwen_special_tokens/README.md.")
-            
+
             labels[labels == self.processor.tokenizer.pad_token_id] = -100 ## mask out pad tokens as well
             batch_inputs['labels'] = labels
 
         return batch_inputs.to(self.model.device)
-
-
-
-
-if __name__ == "__main__":
-    from omegaconf import OmegaConf
-    import debugpy
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config_yaml", type=str, default="./starVLA/config/training/starvla_cotrain_oxe.yaml", help="Path to YAML config")
-    args, clipargs = parser.parse_known_args()
-
-    debugpy.listen(("0.0.0.0", 10092))
-    print("🔍 Rank 0 waiting for debugger attach on port 10092...")
-    debugpy.wait_for_client()
-
-    cfg = OmegaConf.load(args.config_yaml)
-    
-    cfg.framework.qwenvl.base_vlm = "./playground/Pretrained_models/Qwen3-VL-4B-Instruct"
-    qwen_vl = _QWen3_VL_Interface(cfg)
-    pass

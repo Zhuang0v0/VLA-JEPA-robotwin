@@ -1,5 +1,5 @@
 # Copyright 2025 NVIDIA Corp. and affiliates. All rights reserved.
-# Modified by [Junqiu YU/ Fudan University] in [2025]. 
+# Modified by [Junqiu YU/ Fudan University] in [2025].
 # Modification: [rm and add some connect adapter to match with starVLA, e.g., "rm "].
 # Action repeat is inspired by CogACT
 
@@ -224,7 +224,7 @@ class FlowmatchingActionHead(nn.Module):
         self.full_config = full_config
         action_model_type = config.action_model_type
         action_model_cfg = DiTConfig[action_model_type]
-        
+
         self.input_embedding_dim = action_model_cfg["input_embedding_dim"]
         diffusion_model_cfg = config.diffusion_model_cfg
         diffusion_model_cfg = {**action_model_cfg, **diffusion_model_cfg}
@@ -329,7 +329,7 @@ class FlowmatchingActionHead(nn.Module):
 
         num_steps = self.num_inference_timesteps
         dt = 1.0 / num_steps
-        
+
         state_features = self.state_encoder(state) if state is not None else None
 
         # Run denoising steps.
@@ -381,7 +381,7 @@ class FlowmatchingActionHead(nn.Module):
 def get_action_model(config=None):
     """
     Factory: build FlowmatchingActionHead from global framework config.
-    
+
     Args:
         config: Global config (expects config.framework.action_model namespace).
 
