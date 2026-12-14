@@ -1,5 +1,7 @@
 # Legacy VLA-only · RoboTwin H50/K32
 
+**本分支的模型和训练配方以 [Legacy H50/K32 加速版 `codex/legacy-h50-configurable`](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-h50-configurable) 所收录的 12 月 7 日 Legacy 实现为基础修改。** 这是带 JEPA 监督的对照组。VLA-only 移除了视频编码器、latent world predictor 及其对齐损失，保留动作策略、两类 query、预训练迁移规则和机器人数据划分。
+
 这个实验测量 **机器人微调阶段增加 JEPA 监督** 对闭环成功率的影响。两组都从同一份 VLA-JEPA Pretrain 开始，保留人类视频预训练带来的先验。不能据此判断人类视频预训练本身的贡献。
 
 | 项目 | Legacy 首轮 60k | 本仓库 |
@@ -14,13 +16,30 @@
 
 ## 代码来源与对照条件
 
-以 `VLA-JEPA-context-ablation` 的 `b46d6d87502b039201a4640e7c48dfde8a97b510`、2026-12-05 快速输入实现、12 月 7 日 legacy 首轮实跑参数及保存的 H50 配置为准。已在独立仓库保留所需源码，不依赖相邻仓库。
+可复核的对照版本为 [Legacy 58994f4](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/58994f4752592ce9790cb5c6bf69db6f8991aadb)，参见[原训练配置](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/configs/legacy.yaml)和[带 JEPA 的前向实现](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/starVLA/model/framework/VLA_JEPA.py)。该版本整理自本地 `b46d6d8`、12 月 5 日加速补丁和 12 月 7 日首轮运行记录。两条 Git 分支共同起点为 `4c9aa20`，可配置版在 VLA-only 首次发布后整理上线。本分支可以独立运行。
 
 - [模型](starVLA/model/framework/vla_only.py) 保留原 Qwen 包装和 [GR00T flow matching 动作头](starVLA/model/modules/action_model/GR00T_ActionHeader.py)。训练读取 `trainer.repeated_diffusion_steps=4`，对应原代码的默认值。旧动作头配置中的 8 不参与该计算。
 - [数据](robotwin_adapt/data.py) 每个样本仅取头部、左右腕的当前图像。50 步标签采用原相对末端位姿编码，尾部复制最后一个绝对目标并监督。配置中的 `video_frames: 8` 仅保留旧预检报告和窗口统计的兼容性。
 - [初始化](robotwin_adapt/checkpoint.py) 使用 Pretrain 的 partial 迁移。跳过 `vj_encoder.*` 和 `vj_predictor.*`，重置 action encoder、action decoder、state encoder。其余键名和形状必须匹配。新快照只含 VLA 权重。切勿将已在机器人数据上训练的 legacy 60k 当作新组初始权重。
 - [训练](robotwin_adapt/train.py) 保留 FP32 可训练参数、BF16 前向、FP32 动作头、AdamW、原学习率和裁剪。加载组峰值 1e-5，新组 1e-4，位置嵌入使用新组学习率。前 500 步加载组学习率为 0，整体预热 1000 步，余弦衰减。日志只记录 `action_loss`。
 - 同一 seed 无法保证与历史训练逐步使用相同的样本顺序和噪声。删掉模块会改变随机数消耗，共同梯度裁剪的范数也会改变。若差距很小，应用多个训练种子复核。
+
+### 自定义步数时如何对齐
+
+两组默认都从 Pretrain 训练 60,000 步。Legacy 分支支持 `bash scripts/train.sh --max-steps 90000`。本分支沿用 YAML 配置方式，**不要直接把 Legacy 的新命令行参数传给 VLA-only**。例如，两组都训练 90,000 步时，在本分支根目录执行以下命令生成独立配置。示例按单节点 8 卡编写。
+
+```bash
+python - <<'PY'
+from omegaconf import OmegaConf
+cfg = OmegaConf.load('configs/vla_only.yaml')
+cfg.max_steps = cfg.schedule_total_steps = 90000
+cfg.output = cfg.output + '-90000'
+OmegaConf.save(cfg, 'configs/vla_only_90000.yaml')
+PY
+CONFIG=configs/vla_only_90000.yaml bash scripts/train.sh
+```
+
+若比较原 60k 曲线的前 30k，Legacy 使用 `--max-steps 30000 --schedule-total-steps 60000`，VLA-only 则设置 `max_steps: 30000` 和 `schedule_total_steps: 60000` 并更换输出目录。两组均取 `step-30000.pt`，在下文同一套配对评测入口运行。
 
 ## 公平性检查
 
