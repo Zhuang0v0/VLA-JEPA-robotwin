@@ -50,7 +50,27 @@ class TailPaddingTests(unittest.TestCase):
     def dataset(self, stats=None):
         return EpisodeDataset(self.manifest, self.identity_statistics() if stats is None else stats,
                               video_frames=8, action_horizon=50, expected_tasks=1,
-                              image_size=2, video_size=2, tail_padding='repeat_last')
+                              image_size=2, tail_padding='repeat_last')
+
+    def test_preflight_cli_does_not_claim_training_directory(self):
+        from unittest.mock import patch
+        from omegaconf import OmegaConf
+        from robotwin_adapt import train
+        from robotwin_adapt.runtime import ROOT
+        self.episode(5)
+        settings = OmegaConf.load(ROOT / 'configs/vla_only.yaml')
+        settings.output = str(self.folder / 'run')
+        settings.manifest = str(self.manifest)
+        settings.expected_train_tasks = 1
+        path = self.folder / 'test.yaml'
+        OmegaConf.save(settings, path)
+        with patch('sys.argv', ['train', '--config', str(path), '--preflight-only']):
+            train.main()
+        self.assertFalse(Path(settings.output).exists())
+        report, _ = read_preflight(self.folder / 'run-preflight/preflight.json',
+                                   self.manifest, 8, 50, 1, 'repeat_last')
+        self.assertEqual(report['windows'], 5)
+        self.assertEqual(report['execution_recipe']['objective'], 'action_only')
 
     def test_one_row_keeps_real_target_and_repeats_absolute_pose_and_gripper(self):
         state, action = self.episode(1, offset=10)
@@ -58,9 +78,10 @@ class TailPaddingTests(unittest.TestCase):
         self.assertEqual(len(data), 1)
         sample = data[0]
         self.assertEqual(sample['action'].shape, (50, 16))
-        self.assertEqual(sample['video'].shape, (3, 8, 2, 2, 3))
+        self.assertEqual(len(sample['image']), 3)
+        self.assertNotIn('video', sample)
+        self.assertNotIn('video_padding_mask', sample)
         np.testing.assert_array_equal(sample['action_padding_mask'], [False]+[True]*49)
-        np.testing.assert_array_equal(sample['video_padding_mask'], [False]+[True]*7)
         absolute = decode_relative(sample['action'], state[0])
         np.testing.assert_allclose(absolute, np.repeat(action, 50, axis=0), atol=1e-6)
         self.assertGreater(abs(sample['action'][1, 0]), .1)
@@ -72,8 +93,6 @@ class TailPaddingTests(unittest.TestCase):
         self.assertEqual(len(data), 65)
         sample = data[60]
         np.testing.assert_array_equal(sample['action_padding_mask'], [False]*5+[True]*45)
-        np.testing.assert_array_equal(sample['video_padding_mask'], [False]*5+[True]*3)
-        np.testing.assert_array_equal(sample['video'][0, :, 0, 0, 0], [60, 61, 62, 63, 64, 64, 64, 64])
         self.assertEqual(np.asarray(sample['image'][0])[0, 0, 0], 60)
         for length in (1, 2, 7, 49, 50, 51):
             self.assertEqual(list(valid_starts(length, 8, 50, 'repeat_last')), list(range(length)))
@@ -86,7 +105,7 @@ class TailPaddingTests(unittest.TestCase):
         last_first = data[2]
         absolute = decode_relative(last_first['action'], state[-1])
         np.testing.assert_allclose(absolute, np.repeat(action[-1:], 50, axis=0), atol=1e-6)
-        self.assertTrue(np.all(last_first['video'] == 12))
+        self.assertTrue(all(np.all(np.asarray(im) == 12) for im in last_first['image']))
         self.assertEqual(np.asarray(data[3]['image'][0])[0, 0, 0], 100)
 
     def test_statistics_and_dataset_include_exactly_the_same_hold_targets(self):
@@ -105,7 +124,6 @@ class TailPaddingTests(unittest.TestCase):
         counts = stats['padding_counts']
         self.assertEqual(counts['windows'], len(data))
         self.assertEqual(counts['action_padded_samples'], sum(int(data[i]['action_padding_mask'].sum()) for i in range(9)))
-        self.assertEqual(counts['video_padded_frames'], sum(int(data[i]['video_padding_mask'].sum()) for i in range(9)))
         self.assertEqual(stats['padded_action_supervision'], 'terminal_absolute_hold')
 
     def test_preflight_binds_tail_policy_counts_and_legacy_drop_stays_readable(self):
@@ -140,7 +158,7 @@ class TailPaddingTests(unittest.TestCase):
     def test_h7_drop_windows_and_labels_remain_unchanged(self):
         state, action = self.episode(10)
         stats = fit_statistics(self.manifest, expected_tasks=1)
-        data = EpisodeDataset(self.manifest, stats, expected_tasks=1, image_size=2, video_size=2)
+        data = EpisodeDataset(self.manifest, stats, expected_tasks=1, image_size=2)
         self.assertEqual(list(valid_starts(10, 8, 7)), [0, 1, 2])
         self.assertEqual(list(valid_starts(7, 8, 7)), [])
         self.assertEqual(len(data), 3)
@@ -148,7 +166,6 @@ class TailPaddingTests(unittest.TestCase):
         expected = encode_relative(action[2:9], state[2])
         np.testing.assert_allclose(denormalize(data[2]['action'], stats['action']), expected, atol=1e-6)
         self.assertFalse(data[2]['action_padding_mask'].any())
-        self.assertFalse(data[2]['video_padding_mask'].any())
 
     def test_empty_repeat_episode_and_unknown_policy_fail(self):
         with self.assertRaises(ValueError):

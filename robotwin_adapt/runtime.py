@@ -1,5 +1,6 @@
 """One model configuration for training and deployment."""
 import json
+import os
 from pathlib import Path
 from omegaconf import OmegaConf
 
@@ -16,39 +17,34 @@ def select_cuda_device(device):
     return torch.device('cuda', index)
 
 def make_model_config(settings):
-    horizon = settings.action_horizon
-    token_count = getattr(settings, 'world_action_token_count', None)
-    if settings.video_frames != 8 or type(horizon) is not int or horizon not in (7, 50):
-        raise ValueError('RoboTwin transfer supports 8 video frames with an explicit 7- or 50-action recipe')
-    if horizon == 50 and token_count != 28:
-        raise ValueError('The 50-action transfer recipe requires world_action_token_count=28 to preserve pretrained token IDs')
-    if token_count is not None and (type(token_count) is not int or token_count != 28):
-        raise ValueError('RoboTwin pretrained transfer preserves the original bank of 28 world-action token types')
-    cfg = OmegaConf.load(ROOT / 'scripts/configs/vlajepa_libero_ft.yaml')
+    cfg = OmegaConf.load(ROOT / 'configs/model.yaml')
+    if settings.action_horizon != cfg.framework.action_model.action_horizon:
+        raise ValueError('Expected H50')
     cfg.framework.qwenvl.base_vlm = settings.qwen_path
-    cfg.framework.vj2_model.base_encoder = settings.vjepa_path
-    cfg.framework.vj2_model.num_views = 3
-    cfg.framework.vj2_model.num_frames = settings.video_frames
-    cfg.framework.vj2_model.context_mode = settings.world_context
-    cfg.framework.vj2_model.loss_weight = settings.wm_loss_weight
-    if token_count is not None:
-        # This bank conditions the short video world model; it is independent of actuator horizon.
-        cfg.framework.vj2_model.action_token_bank_size = token_count
-    cfg.framework.action_model.action_dim = 16
-    cfg.framework.action_model.state_dim = 16
-    cfg.framework.action_model.action_horizon = settings.action_horizon
-    cfg.framework.action_model.future_action_window_size = settings.action_horizon - 1
-    cfg.framework.action_model.past_action_window_size = 0
-    cfg.trainer.pretrained_checkpoint = None
-    # Data are supplied by EpisodeDataset; no upstream mixture or video loader.
-    cfg.datasets.vla_data.with_state = True
-    cfg.datasets.vla_data.image_size = 224
-    cfg.datasets.vla_data.action_horizon = horizon
     return cfg
 
-def build_model(cfg):
-    from starVLA.model.framework import build_framework
-    return build_framework(cfg)
 
-def read_saved_config(run):
-    return OmegaConf.create(json.loads((Path(run) / 'model_config.json').read_text()))
+def build_model(cfg):
+    from starVLA.model.framework.vla_only import LegacyVLAOnly
+    if cfg.framework.name != 'LegacyVLAOnly':
+        raise ValueError('Use the VLA-only run configuration')
+    return LegacyVLAOnly(cfg)
+
+
+def read_saved_config(run, legacy_reference=False):
+    cfg = OmegaConf.create(json.loads((Path(run) / 'model_config.json').read_text()))
+    if legacy_reference:
+        # Inference only. Both variants use exactly the same VLA and decoder.
+        target = OmegaConf.load(ROOT / 'configs/model.yaml')
+        f = cfg.framework
+        ref = target.framework
+        if (f.name != 'VLA_JEPA' or f.vj2_model.context_mode != 'legacy'
+                or f.vj2_model.num_frames != 8 or f.action_model != ref.action_model
+                or any(f.vj2_model.get(k) != v for k, v in ref.queries.items() if k != 'latent_groups')
+                or any(cfg.datasets.vla_data.get(k) != v for k, v in target.datasets.vla_data.items())):
+            raise ValueError('Expected the matching H50 legacy policy')
+        ref.qwenvl = f.qwenvl
+        cfg = target
+    if os.environ.get('VLA_QWEN_PATH'):
+        cfg.framework.qwenvl.base_vlm = os.environ['VLA_QWEN_PATH']
+    return cfg

@@ -1,0 +1,100 @@
+# Reconstructed from legacy H50 saved model, source recipe and 8-rank runtime receipt. Paths relative to the project root.
+model:
+  framework:
+    name: VLA_JEPA
+    qwenvl:
+      base_vlm: Qwen3-VL-2B-Instruct
+      attn_implementation: flash_attention_2
+      vl_hidden_dim: 2048
+    action_model:
+      action_model_type: DiT-B
+      action_hidden_dim: 1024
+      hidden_size: 1024
+      add_pos_embed: true
+      max_seq_len: 1024
+      action_dim: 16
+      state_dim: 16
+      future_action_window_size: 49
+      action_horizon: 50
+      past_action_window_size: 0
+      repeated_diffusion_steps: 8
+      noise_beta_alpha: 1.5
+      noise_beta_beta: 1.0
+      noise_s: 0.999
+      num_timestep_buckets: 1000
+      num_inference_timesteps: 4
+      num_target_vision_tokens: 32
+      diffusion_model_cfg:
+        cross_attention_dim: 2048
+        dropout: 0.2
+        final_dropout: true
+        interleave_self_attention: true
+        norm_type: ada_norm
+        num_layers: 16
+        output_dim: 1024
+        positional_embeddings: null
+    vj2_model:
+      base_encoder: vjepa2-vitl-fpc64-256
+      num_frames: 8
+      depth: 12
+      num_heads: 8
+      special_action_token: <|action_{}|>
+      num_action_tokens_per_timestep: 8
+      embodied_action_token: <|embodied_action|>
+      num_embodied_action_tokens_per_instruction: 32
+      num_views: 3
+      context_mode: legacy
+      loss_weight: 0.1
+      action_token_bank_size: 28
+    reduce_in_full_precision: true
+  datasets:
+    vla_data:
+      CoT_prompt: Your task is {instruction}. Infer the temporal dynamics from frames {actions} and produce the corresponding policy actions {e_actions}.
+      image_size: 224
+      action_horizon: 50
+      with_state: true
+  trainer:
+    pretrained_checkpoint: null
+settings:
+  seed: 42
+  manifest: robotwin_validation/h50_k32_stage_a_20261125_8gpu/split/train_manifest.json
+  output: robotwin_training/h50_k32_world_context_ablation_60k/legacy
+  pretrained_checkpoint: models/VLA-JEPA/Pretrain/checkpoints/VLA-JEPA-pretrain.pt
+  qwen_path: models/Qwen3-VL-2B-Instruct
+  vjepa_path: models/vjepa2-vitl-fpc64-256
+  initialization: partial
+  trainable_parameter_dtype: float32
+  world_context: legacy
+  wm_loss_weight: 0.1
+  expected_train_tasks: 43
+  video_frames: 8
+  action_horizon: 50
+  tail_padding: repeat_last
+  padding_supervision: repeat_last_hold_target
+  world_action_token_count: 28
+  execute_steps: 32
+  batch_size: 16
+  gradient_accumulation_steps: 1
+  expected_world_size: 8
+  expected_effective_batch: 128
+  num_workers: 2
+  multiprocessing_context: spawn
+  persistent_workers: true
+  prefetch_factor: 1
+  pin_memory: false
+  max_steps: 60000
+  schedule_total_steps: 60000
+  schedule_step_offset: 0
+  save_every: 1000
+  save_first_checkpoint: false
+  keep_recent_checkpoints: 2
+  checkpoint_milestone_every: 5000
+  adapter_warmup_steps: 500
+  warmup_steps: 1000
+  learning_rate_new: 0.0001
+  learning_rate_loaded: 1.0e-05
+  learning_rate_new_prefixes:
+  - action_model.position_embedding.
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  gradient_checkpointing: true

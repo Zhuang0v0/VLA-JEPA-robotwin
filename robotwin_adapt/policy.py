@@ -5,7 +5,8 @@ import numpy as np
 from PIL import Image
 import torch
 from .actions import normalize, denormalize, decode_relative, reorder_quaternions
-from .data import CAMERAS
+from .precision import prepare_training_precision
+from .checkpoint import REMOVED
 from .runtime import build_model, read_saved_config
 
 def observation_state(observation):
@@ -21,12 +22,27 @@ def observation_images(observation):
 
 class RobotwinPolicy:
     """Returns absolute xyz+xyzw+gripper targets. No future robot inputs."""
-    def __init__(self, run, checkpoint, device='cuda:0'):
+    def __init__(self, run, checkpoint, device='cuda:0', legacy_reference=False):
         torch.cuda.set_device(torch.device(device))
         self.statistics = json.loads((Path(run) / 'statistics.json').read_text())
-        self.model = build_model(read_saved_config(run)).to(device)
-        self.model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True), strict=True)
-        self.model.eval()
+        cfg = read_saved_config(run, legacy_reference)
+        self.model = build_model(cfg).cpu()
+        torch.cuda.empty_cache()
+        precision = prepare_training_precision(self.model, 'float32')
+        weights = torch.load(checkpoint, map_location='cpu', weights_only=True, mmap=True)
+        if legacy_reference:
+            if not all(any(k.startswith(prefix) for k in weights) for prefix in REMOVED):
+                raise ValueError('Expected a complete legacy reference checkpoint')
+            weights = {k: v for k, v in weights.items() if not k.startswith(REMOVED)}
+        self.model.load_state_dict(weights, strict=True)
+        loaded = self.model.state_dict()
+        if any(t.is_floating_point() and t.dtype != loaded[k].dtype for k, t in weights.items()):
+            raise ValueError('Checkpoint dtype mismatch')
+        del weights, loaded
+        self.model.requires_grad_(False).eval().to(device)
+        self.load_receipt = dict(checkpoint=str(checkpoint), strict_load=True,
+                                 saved_floating_dtypes_preserved=True, precision=precision,
+                                 predicted_horizon=cfg.framework.action_model.action_horizon)
 
     @torch.inference_mode()
     def predict(self, observation, instruction, execute_steps=1):

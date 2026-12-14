@@ -1,84 +1,103 @@
-# VLA-JEPA → RoboTwin：预训练初始化与重新适配
+# Legacy VLA-only · RoboTwin H50/K32
 
-目标：**VLA-JEPA Pretrain 权重 → 三视角 RoboTwin 43任务微调 → 7个未见任务评测**。首阶段只用文字指令，不加入人类演示，不重复Zero-WAM大规模预训练。
+这个实验测量 **机器人微调阶段增加 JEPA 监督** 对闭环成功率的影响。两组都从同一份 VLA-JEPA Pretrain 开始，保留人类视频预训练带来的先验。不能据此判断人类视频预训练本身的贡献。
 
-## 60k 基线的训练数据
+| 项目 | Legacy 首轮 60k | 本仓库 |
+| --- | --- | --- |
+| 机器人微调损失 | 动作损失 + 0.1 × 世界模型对齐损失 | 只有动作损失 |
+| 额外视频分支 | V-JEPA 2 和 latent world predictor | 都不构建，不需要 V-JEPA 模型目录 |
+| VLA 输入 | 三路当前 RGB、指令、当前 16 维状态 | 相同 |
+| 策略 | Qwen3-VL-2B-Instruct、DiT-B、预测 50 步、执行 32 步 | 相同 |
+| 训练 | 43 个任务、seed 42、8 卡 × 16、60,000 次更新 | 相同 |
 
-本分支使用 **Robbyant-Research/HumanGen** 发布的 **Simulation ICL（RoboTwin 2.0）** 子集。60k 基线只读取 `robotwin_data/` 的机器人示范：每条轨迹包含任务文字指令、头部与双腕三路 RGB 视频，以及 16 维双臂末端状态和动作。训练使用 **43 个任务的 2,100 条机器人轨迹**，每个训练任务另留 1 条作验证（共 43 条），其余 7 个任务留作未见任务评测。[HumanGen 数据集（训练所用版本）](https://huggingface.co/datasets/Robbyant-Research/HumanGen/tree/971d12e942bf101c0d47716f928b1c044d02ac71) · [60k 训练配置](configs/archived_warmstart60000_20261128.yaml.example)
+**为什么保留 latent action query**　它在因果语言模型的动作 query 之前，后面的 token 可以读取它。原样注册 28 种 token，按顺序使用前三种各 8 次，再放 32 个 embodied action query。只有后者送进动作头。没有从 latent query 取特征做预测或对齐。删除这些 token 会额外改变 prompt、位置和注意力上下文。
 
-上游固定为 [ginwind/VLA-JEPA](https://github.com/ginwind/VLA-JEPA) `ec907778b4af46a45742baf5ebfb2e055560346e`。保留原许可证及第三方声明；[原文件哈希](docs/upstream_manifest.json)、[原README](docs/UPSTREAM_README.md)。保留的原examples/scripts不代表RoboTwin入口，以下命令为准。
+## 代码来源与对照条件
 
+以 `VLA-JEPA-context-ablation` 的 `b46d6d87502b039201a4640e7c48dfde8a97b510`、2026-12-05 快速输入实现、12 月 7 日 legacy 首轮实跑参数及保存的 H50 配置为准。已在独立仓库保留所需源码，不依赖相邻仓库。
 
-## 审核与初始化
+- [模型](starVLA/model/framework/vla_only.py) 保留原 Qwen 包装和 [GR00T flow matching 动作头](starVLA/model/modules/action_model/GR00T_ActionHeader.py)。训练读取 `trainer.repeated_diffusion_steps=4`，对应原代码的默认值。旧动作头配置中的 8 不参与该计算。
+- [数据](robotwin_adapt/data.py) 每个样本仅取头部、左右腕的当前图像。50 步标签采用原相对末端位姿编码，尾部复制最后一个绝对目标并监督。配置中的 `video_frames: 8` 仅保留旧预检报告和窗口统计的兼容性。
+- [初始化](robotwin_adapt/checkpoint.py) 使用 Pretrain 的 partial 迁移。跳过 `vj_encoder.*` 和 `vj_predictor.*`，重置 action encoder、action decoder、state encoder。其余键名和形状必须匹配。新快照只含 VLA 权重。切勿将已在机器人数据上训练的 legacy 60k 当作新组初始权重。
+- [训练](robotwin_adapt/train.py) 保留 FP32 可训练参数、BF16 前向、FP32 动作头、AdamW、原学习率和裁剪。加载组峰值 1e-5，新组 1e-4，位置嵌入使用新组学习率。前 500 步加载组学习率为 0，整体预热 1000 步，余弦衰减。日志只记录 `action_loss`。
+- 同一 seed 无法保证与历史训练逐步使用相同的样本顺序和噪声。删掉模块会改变随机数消耗，共同梯度裁剪的范数也会改变。若差距很小，应用多个训练种子复核。
 
-检查点已有Qwen-VL、V-JEPA2、世界模型预测器及动作模块；**加载张量是初始化，不保证原功能仍然适配**。[代码审核](docs/CODE_REVIEW.md)、[实施方案](docs/ADAPTATION_PLAN.md)。
+## 公平性检查
 
-| 模块 | partial默认实验 | reset_heads对照 |
-|---|---|---|
-| Qwen-VL | 加载预训练，低LR微调 | 同左 |
-| V-JEPA2 | 加载，冻结并eval | 同左 |
-| 世界模型内部Transformer | 加载兼容权重 | 整个预测器重置 |
-| 世界模型两端投影 | 重置；2048维改为3072维 | 随预测器重置 |
-| 动作内部DiT | 加载兼容权重 | 整个动作模块重置 |
-| 动作encoder/decoder/state encoder | 按新语义整模块重置，即使部分张量同形状 | 随动作模块重置 |
-
-三视角固定为high、left wrist、right wrist。单路V-JEPA2输出1024维，拼接后3072维。双臂动作/状态内部各16维，每臂xyz+xyzw四元数+gripper。固定 RoboTwin 版本的原生顺序是 **wxyz**，在数据导入、环境观测、执行命令三个边界显式转换。位置差保留世界坐标轴，旋转差为R_anchor^-1 R_target；训练和部署都以每次重规划当前状态作参考，非Zero-WAM的episode初始参考。
-
-默认WM上下文`causal_prefix`逐tubelet编码原始帧前缀，完整视频只供target；`legacy`可对照。因果性按tubelet边界定义，不是逐原始帧。三视角、动作改造和因果目标都需要重新适配。
-
-## 安装与训练
-
-建议Linux/Python3.10，先按CUDA安装torch2.6.0、torchvision0.21.0，再安装与Python/Torch/CUDA/CXX11 ABI匹配的FlashAttention2。
-
-```bash
-python -m pip install -r requirements-robotwin.txt
-python -m pip install -e . --no-deps
-```
-
-模型和RoboTwin/SAPIEN依赖须单独验证；本版rollout是进程内接口，需要同一环境满足两者。瀚海使用独立 simulator venv，通过搜索路径复用模型环境的 PyTorch；安装 SAPIEN3.0.0b1、mplib0.2.1、CuRobo0.7.6及用户态 Vulkan 加载器。基础导入、34项代码测试和 pip check 已通过；CuRobo 的五个 CUDA 扩展已编译，实际 GPU 导入、RT 渲染及控制仍待分配 GPU 后验证。
-
-准备VLA-JEPA Pretrain、Qwen3-VL-2B-Instruct、vjepa2-vitl-fpc64-256。使用RoboTwin原始RGB/状态/动作，不使用Wan latent。先完成[数据契约](docs/DATA_CONTRACT.md)，再填写`configs/robotwin.yaml`的本地路径。
-
-```bash
-# source显式映射parquet列、相机视频与时间关系；不猜测控制语义。
-python -m robotwin_adapt.prepare_data --source /data/source.json --output /data/robotwin_eef
-python -m robotwin_adapt.train --config configs/robotwin.yaml --preflight-only
-# 为正式训练修改为另一个尚不存在的output目录。
-accelerate launch --num_processes 1 -m robotwin_adapt.train --config configs/robotwin.yaml
-```
-
-预检强制43任务、7任务隔离、完整时间窗口，重算训练统计量。公开 HumanGen 数据使用 `convert_humangen` 分片转换为每 episode 的内存映射 `.npy`，保留 NPZ 小样本接口。视频 PTS、next-state 标签关系和动作往返逐轨迹检查；源视频损坏须核对官方 SHA、第二解码器及明确清单，整条轨迹过滤并记录。流程见[数据契约](docs/DATA_CONTRACT.md)。
-
-配置中的30K更新、LR、batch与warmup是待验证起点，不是论文复现配方。每次运行保存模型配置、统计量、源权重哈希与加载/重置清单。当前`.pt`只保存模型快照，不含优化器续训状态，不提供精确resume。
-
-## 评测
-
-参考 [Zero-WAM协议](https://github.com/robbyant-research/Zero-WAM)，模型仍为VLA-JEPA。安装RoboTwin `2eeec322`和资产，按Zero-WAM INSTALL安装stamp_seal、move_stapler_pad两个成功判据文件。driver核对版本和文件hash，不自行覆盖模拟器。
-
-```bash
-python -m robotwin_adapt.eval_robotwin prepare-seeds \
-  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
-  --bank /results/seed_bank.json --seeds 0 1 2 --trials 100
-
-python -m robotwin_adapt.eval_robotwin rollout \
-  --robotwin-root /opt/RoboTwin --zero-wam-root /opt/Zero-WAM \
-  --bank /results/seed_bank.json --run /runs/robotwin_partial_causal \
-  --checkpoint /runs/robotwin_partial_causal/step-30000.pt \
-  --records /results/partial_causal.jsonl --execute-steps 1
-
-python -m robotwin_adapt.summarize --records /results/partial_causal.jsonl \
-  --accepted-seeds /results/seed_bank.json --output /results/summary.json
-```
-
-共享expert有效初态与固定文字指令bank。0/1/2是本项目选定seed，不声称论文列明了该值。正式每模型7×3×100=2100回合；重复任务、缺失回合、初态不同均报错。先算每seed任务宏平均，再报告跨seed均值与总体标准差(ddof=0)。
-
-固定文字清单、执行步长1与文字条件均须声明，不与Zero-WAM人类演示主结果混称同条件。模型运行错误不可静默换seed，修复后完整重跑。
-
-## 验证
+在仓库根目录执行以下命令，不需要下载模型。
 
 ```bash
 python -m unittest discover -s tests -v
-python -m compileall -q robotwin_adapt starVLA tests
 ```
 
-动作往返、任务隔离、时间窗口、拼接、初始化与未来扰动测试通过，只证明对应机制，不代表已训练或已完成模拟器闭环。
+[公平性测试](tests/test_fairness.py) 用[首轮配置](tests/legacy_60k.yaml)和[历史代码节选](tests/legacy_reference.py)分别构建两组，比较当前三视图、状态、动作标签和末尾补齐，核对共享参数初始化和迁移结果。固定随机数后，单独对旧模型的动作损失反传，检查其与新模型的动作损失、共享梯度、一次 AdamW 更新及推理结果是否逐元素相等。另测模拟世界模型的对齐损失确实对共享骨干产生非零梯度。历史代码仅用于测试，不进入训练。
+
+若两组真实训练目录都保留 settings、provenance、statistics、model_config 和各 rank 的 initialization、runtime 文件，可继续核对数据清单与 Pretrain 哈希、归一化、迁移分组、调度及所有 rank 的实际 batch。
+
+```bash
+python -m robotwin_adapt.audit_runs "$LEGACY" "$ONLY"
+```
+
+该检查验证训练启动记录，不证明训练完成。评测对比还会检查原始 `step-N.pt` 文件名中的步数。续训可能从 1 重新计步，因此必须使用首轮目录并核实初始化来源。不要只根据同名文件判断累计步数。
+
+**解释限制**　两组按相同更新次数和样本预算比较，计算量不同。完整 legacy 将预测器梯度纳入全局裁剪，所以差值包含这项间接作用。即使单次测试完全一致，也不能推出历史训练的每一步随机噪声完全相同。推荐多组配对训练种子，并在同一批场景分别报告训练内和留出任务的结果。
+
+## 训练
+
+优先复用瀚海已有 model 环境。新环境先安装匹配 CUDA 的 PyTorch 2.6.0、torchvision 0.21.0 和兼容的 FlashAttention 2，再安装 `requirements.txt`。RoboTwin 仿真环境单独准备。默认文件路径见 [configs/vla_only.yaml](configs/vla_only.yaml)。模型和数据均未打包。
+
+在仓库根目录执行。默认数据根目录为 `$HOME/vlajepa_context_scaling`，可提前设置环境变量 `VLA_ROOT`。以下命令使用已有资源，脚本不会申请卡。启动前核对分配、剩余时长与可见 GPU。训练默认输出到新目录 `robotwin_training/h50_k32_vla_only_60k/seed42`，目录已存在时退出。
+
+```bash
+root="${VLA_ROOT:-$HOME/vlajepa_context_scaling}"
+export PYTHON_BIN="$root/eval/envs/model/bin/python"
+export PREFLIGHT_REPORT="$root/robotwin_validation/h50_k32_stage_a_20261125_8gpu/preflight_train/preflight.json"
+"$PYTHON_BIN" -m unittest discover -s tests -v
+```
+
+可复用原报告，训练时会核对 manifest 哈希和统计口径。原组为 448,611 个窗口。没有旧报告时可直接取消设置 `PREFLIGHT_REPORT`，也可先运行下面的独立预检。
+
+```bash
+"$PYTHON_BIN" -m robotwin_adapt.train --config configs/vla_only.yaml --preflight-only
+export PREFLIGHT_REPORT="$root/robotwin_training/h50_k32_vla_only_60k/seed42-preflight/preflight.json"
+```
+
+单节点已分配 8 卡时，在该节点执行。短测做 5 次真实更新，写入独立的 `seed42-benchmark`，不保存模型。正式训练从 Pretrain 重新开始。
+
+```bash
+bash scripts/train.sh --benchmark-updates 5
+bash scripts/train.sh
+```
+
+两节点各 4 卡时，在已分配的两节点作业中用下面的方式启动，每节点一个启动进程。
+
+```bash
+export NNODES=2
+export MASTER_ADDR="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)"
+srun --nodes=2 --ntasks=2 --ntasks-per-node=1 --cpus-per-task=32 \
+  --cpu-bind=none --gres=gpu:a100:4 --kill-on-bad-exit=1 bash scripts/train.sh
+```
+
+可用 `CONFIG` 指定另一份训练配置。每 1000 步原子发布一次 `step-N.pt`，保留最近两份和每 5000 步的里程碑。快照没有优化器状态。查看 `initialization-rank0.json`、`runtime-rank0.json`、`statistics.json` 和 `metrics.jsonl` 核对初始化、批大小和损失。
+
+## 配对闭环评测
+
+在可同时导入仿真与模型依赖的环境中使用。要求 RoboTwin 版本前缀 `2eeec322`，并检查 Zero-WAM 对两个任务的成功条件。将 `ROBOTWIN`、`ZERO_WAM` 设为对应仓库目录，`LEGACY` 和 `ONLY` 设为各自含 `model_config.json`、`statistics.json` 和权重的目录。跨机器时可用 `VLA_QWEN_PATH` 覆盖 Qwen 本地路径。
+
+```bash
+common=(--robotwin-root "$ROBOTWIN" --zero-wam-root "$ZERO_WAM" --bank bank.json)
+python -m robotwin_adapt.eval_robotwin prepare-seeds "${common[@]}" --seeds 0 --trials 50
+python -m robotwin_adapt.eval_robotwin rollout "${common[@]}" --legacy-reference \
+  --run "$LEGACY" --checkpoint "$LEGACY/step-60000.pt" --records legacy.jsonl
+python -m robotwin_adapt.eval_robotwin rollout "${common[@]}" \
+  --run "$ONLY" --checkpoint "$ONLY/step-60000.pt" --records only.jsonl
+python -m robotwin_adapt.compare bank.json legacy.jsonl only.jsonl
+```
+
+示例默认 7 个留出任务。评全部 50 个任务时，在 `common` 数组中加入 `--tasks` 和相同的 50 个任务名。已有本驱动兼容的场景库时跳过建库。历史 MCC 使用独立仿真和策略进程，其场景文件格式与这里的 bank 不同。不能直接把新场景上的结果和历史汇总分相减。
+
+`--legacy-reference` 只在评测生效。它检查旧配置，去掉两个世界模型子树后严格加载所有 VLA 权重，**不重置动作接口**。两组按同一场景种子运行，使用同一动作解码器。比较工具核对场景、指令、统计量、执行步数及协议是否匹配。`jepa_gain_pp` 为 legacy 成功率减去 action-only 成功率，单位为百分点。正值表示 JEPA 组更好。
+
+## 验证范围
+
+离线测试覆盖合成数据预检、动作尾部补齐、预训练迁移、权重保存、优化器精度、模型前反向、推理和配对计分。模型数值测试使用替代骨干与缩小的真实 DiT 实现。完整 H50 动作头另做空权重结构检查。真实 Pretrain 加载、分布式 GPU 训练和 RoboTwin 闭环仍需在目标环境验证。

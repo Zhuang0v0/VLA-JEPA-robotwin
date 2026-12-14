@@ -13,11 +13,32 @@ from omegaconf import OmegaConf
 from .checkpoint import load_transfer, sha256_file, save_model_snapshot
 from .data import EpisodeDataset, collate_examples, fit_statistics, read_preflight
 from .runtime import build_model, make_model_config, select_cuda_device
-from .warmstart import strict_model_warmstart
+from .fast_inputs import BatchPreparation
 from .precision import prepare_training_precision, assert_optimizer_precision
 from .training_options import loader_options, validate_execution_recipe, window_coverage, learning_rate_groups, nominal_sequence_timing
 import os
 import socket
+
+def build_optimizer(model, loaded, settings):
+    groups = []
+    for is_loaded in (True, False):
+        params = [param for key, param in model.named_parameters() if param.requires_grad and (key in loaded) == is_loaded]
+        if params:
+            groups.append({'params': params, 'loaded': is_loaded,
+                'base_lr': settings.learning_rate_loaded if is_loaded else settings.learning_rate_new})
+    optimizer = torch.optim.AdamW(groups, lr=settings.learning_rate_new,
+        betas=(0.9, 0.95), weight_decay=settings.weight_decay)
+    return optimizer
+
+
+def set_learning_rates(optimizer, settings, schedule_step, schedule_total_steps):
+    progress = min(schedule_step / max(schedule_total_steps, 1), 1)
+    factor = min((schedule_step + 1) / max(settings.warmup_steps, 1), 1) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
+    for group in optimizer.param_groups:
+        group['lr'] = group['base_lr'] * factor
+        if group['loaded'] and schedule_step < settings.adapter_warmup_steps:
+            group['lr'] = 0.0
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -35,6 +56,10 @@ def main():
     if schedule_offset < 0 or schedule_total_steps < 1 or schedule_offset + settings.max_steps > schedule_total_steps:
         parser.error('LR schedule must cover all updates after the configured schedule offset')
     output = Path(settings.output)
+    if args.preflight_only:
+        output = output.with_name(output.name + '-preflight')
+    elif args.benchmark_updates:
+        output = output.with_name(output.name + '-benchmark')
     if args.benchmark_updates < 0 or args.benchmark_warmup < 0:
         parser.error('Benchmark update counts must be nonnegative')
     if args.benchmark_updates and (args.preflight_only or args.benchmark_updates <= args.benchmark_warmup or args.benchmark_updates > settings.max_steps):
@@ -80,7 +105,7 @@ def main():
             settings.video_frames, settings.action_horizon, settings.expected_train_tasks,
             progress=statistics_progress, tail_padding=tail_padding)
         (output / 'statistics.json').write_text(json.dumps(stats, indent=2))
-        OmegaConf.save(settings, output / 'settings.yaml')
+        OmegaConf.save(settings, output / 'settings.yaml', resolve=True)
         (output / 'provenance.json').write_text(json.dumps({'manifest_sha256': sha256_file(settings.manifest),
             'upstream': 'ec907778b4af46a45742baf5ebfb2e055560346e',
             'initialization_only': True, 'human_demonstrations': False,
@@ -102,19 +127,11 @@ def main():
     cfg = make_model_config(settings)
     print(json.dumps({'phase': 'loading_model', 'windows': len(dataset)}), flush=True)
     model = build_model(cfg)
-    model.vj_encoder.requires_grad_(False)
     parameter_dtype = settings.get('trainable_parameter_dtype', 'float32')
     # Promote before transfer: FP32 checkpoint values must not round through BF16.
     precision = prepare_training_precision(model, parameter_dtype)
-    if settings.get('warmstart_model'):
-        report = strict_model_warmstart(model, settings.warmstart_model,
-            settings.warmstart_original_report,
-            output / f'initialization-rank{accelerator.process_index}.json',
-            settings.warmstart_sha256)
-    else:
-        report = load_transfer(model, settings.pretrained_checkpoint,
-            output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
-    model.vj_encoder.requires_grad_(False)
+    report = load_transfer(model, settings.pretrained_checkpoint,
+        output / f'initialization-rank{accelerator.process_index}.json', settings.initialization)
     if settings.gradient_checkpointing:
         if accelerator.num_processes > 1:
             model.qwen_vl_interface.model.gradient_checkpointing_enable(
@@ -130,16 +147,10 @@ def main():
     report['lr_group_loaded'] = sorted(loaded)
     report['learning_rate_new_overrides'] = lr_overrides
     (output / f'initialization-rank{accelerator.process_index}.json').write_text(json.dumps(report, indent=2))
-    groups = []
-    for is_loaded in (True, False):
-        params = [param for key, param in model.named_parameters() if param.requires_grad and (key in loaded) == is_loaded]
-        if params:
-            groups.append({'params': params, 'loaded': is_loaded,
-                'base_lr': settings.learning_rate_loaded if is_loaded else settings.learning_rate_new})
-    optimizer = torch.optim.AdamW(groups, lr=settings.learning_rate_new,
-        betas=(0.9, 0.95), weight_decay=settings.weight_decay)
+    optimizer = build_optimizer(model, loaded, settings)
+    groups = optimizer.param_groups
     assert_optimizer_precision(optimizer, parameter_dtype)
-    assert not optimizer.state, 'Warmstart optimizer must start empty'
+    assert not optimizer.state, 'Fresh optimizer must start empty'
     runtime = dict(rank=accelerator.process_index, local_rank=accelerator.local_process_index,
         world_size=accelerator.num_processes, pid=os.getpid(), host=socket.gethostname(),
         cuda_device=str(accelerator.device),
@@ -153,11 +164,12 @@ def main():
         schedule_step_offset=schedule_offset, schedule_total_steps=schedule_total_steps,
         lr_groups=[dict(loaded=g['loaded'], base_lr=g['base_lr'], parameter_tensors=len(g['params'])) for g in groups])
     (output/f'runtime-rank{accelerator.process_index}.json').write_text(json.dumps(runtime, indent=2))
-    if settings.get('warmstart_model') or 'expected_world_size' in settings:
+    if 'expected_world_size' in settings:
         if accelerator.num_processes != settings.get('expected_world_size', 2):
             raise ValueError('Training world size differs from the configured allocation')
-        if runtime['effective_batch'] != settings.get('expected_effective_batch', 80):
+        if runtime['effective_batch'] != settings.expected_effective_batch:
             raise ValueError('Training effective batch differs from the configured recipe')
+    prepared = BatchPreparation(model)
     model, optimizer, loader = accelerator.prepare(model, optimizer, loader)
     optimizer.zero_grad()
     step = epoch = 0
@@ -175,17 +187,14 @@ def main():
     while step < limit_updates:
         if hasattr(loader, 'set_epoch'):
             loader.set_epoch(epoch)
-        for examples in loader:
+        for examples, extra in prepared.batches(loader, accelerator.device):
             with accelerator.accumulate(model):
                 schedule_step = schedule_offset + step
-                progress = min(schedule_step / max(schedule_total_steps, 1), 1)
-                factor = min((schedule_step + 1) / max(settings.warmup_steps, 1), 1) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
-                for group in optimizer.param_groups:
-                    group['lr'] = group['base_lr'] * factor
-                    if group['loaded'] and schedule_step < settings.adapter_warmup_steps:
-                        group['lr'] = 0.0
-                losses = model(examples=examples)
-                loss = losses['action_loss'] + losses['wm_loss']
+                set_learning_rates(optimizer, settings, schedule_step, schedule_total_steps)
+                losses = model(examples=examples, **extra)
+                if set(losses) != {'action_loss'}:
+                    raise RuntimeError('Expected action loss only')
+                loss = losses['action_loss']
                 if not torch.isfinite(loss):
                     raise FloatingPointError('Non-finite training loss')
                 accelerator.backward(loss)

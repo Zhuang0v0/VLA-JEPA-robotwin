@@ -8,18 +8,24 @@ import torch
 
 INTERFACES = (
     'action_model.action_encoder.', 'action_model.action_decoder.',
-    'action_model.state_encoder.', 'vj_predictor.predictor_embed.',
-    'vj_predictor.predictor_proj.',
+    'action_model.state_encoder.',
 )
+REMOVED = ('vj_encoder.', 'vj_predictor.')
+
 
 def transfer_state(model, state, policy='partial'):
-    """Model must be freshly constructed: excluded tensors keep constructor init."""
-    if policy not in ('partial', 'reset_heads'):
-        raise ValueError('policy must be partial or reset_heads')
-    excluded = INTERFACES if policy == 'partial' else ('action_model.', 'vj_predictor.')
+    """Keep the original VLA transfer policy. Only the two removed subtrees may be extra."""
+    if policy != 'partial':
+        raise ValueError('This ablation requires partial transfer from the original Pretrain checkpoint')
+    excluded = INTERFACES
+    skipped = sorted(key for key in state if key.startswith(REMOVED))
     destination = model.state_dict()
+    if any(key.startswith(REMOVED) for key in destination):
+        raise ValueError('Unexpected world branch in VLA-only model')
     loaded, reset, unexpected, mismatch = {}, {}, [], {}
     for key, value in state.items():
+        if key.startswith(REMOVED):
+            continue
         if key not in destination:
             unexpected.append(key)
         elif key.startswith(excluded):
@@ -36,7 +42,7 @@ def transfer_state(model, state, policy='partial'):
     for key in destination:
         if key not in loaded:
             reset.setdefault(key, 'policy_reset')
-    return {'policy': policy, 'loaded': sorted(loaded), 'reset': reset,
+    return {'policy': policy, 'skipped_world_keys': skipped, 'loaded': sorted(loaded), 'reset': reset,
             'loaded_tensor_elements': sum(x.numel() for x in loaded.values()),
             'note': 'Loading is initialization only; transferred behavior is not guaranteed.'}
 

@@ -148,7 +148,7 @@ def valid_starts(length, video_frames, action_horizon, tail_padding='drop'):
 
 class EpisodeDataset:
     def __init__(self, manifest, statistics, video_frames=8, action_horizon=7,
-                 expected_tasks=43, image_size=224, video_size=256, episode_lengths=None, tail_padding='drop'):
+                 expected_tasks=43, image_size=224, episode_lengths=None, tail_padding='drop'):
         self.manifest = read_manifest(manifest, expected_tasks)
         self.statistics = statistics
         self.frames, self.horizon = video_frames, action_horizon
@@ -161,7 +161,7 @@ class EpisodeDataset:
         if (statistics.get('video_frames', video_frames) != video_frames
                 or statistics.get('action_horizon', action_horizon) != action_horizon):
             raise ValueError('Dataset and statistics window recipes differ')
-        self.image_size, self.video_size = image_size, video_size
+        self.image_size = image_size
         self.index = []
         self.episode_lengths = {}
         self.cached_path, self.cached_data = None, None
@@ -199,20 +199,16 @@ class EpisodeDataset:
             self.cached_path = episode['path']
         data = self.cached_data
         length = len(data['state'])
-        video_indices, video_padding_mask = window_indices(length, start, self.frames, self.tail_padding)
         action_indices, action_padding_mask = window_indices(length, start, self.horizon, self.tail_padding)
-        images, videos = [], []
-        for camera in CAMERAS:
-            frames = data[camera][video_indices]
-            images.append(Image.fromarray(frames[0]).resize((self.image_size, self.image_size)))
-            videos.append(np.stack([np.asarray(Image.fromarray(frame).resize((self.video_size, self.video_size))) for frame in frames]))
+        images = [Image.fromarray(data[camera][start]).resize((self.image_size, self.image_size))
+                  for camera in CAMERAS]
         anchor = data['state'][start]
         # Repeat the final absolute EEF target before relative encoding, preserving rotation and grippers.
         target = encode_relative(data['action'][action_indices], anchor)
-        return {'image': images, 'video': np.stack(videos), 'lang': episode['instruction'],
+        return {'image': images, 'lang': episode['instruction'],
                 'state': normalize(anchor[None], self.statistics['state']),
                 'action': normalize(target, self.statistics['action']),
-                'action_padding_mask': action_padding_mask, 'video_padding_mask': video_padding_mask}
+                'action_padding_mask': action_padding_mask}
 
 def collate_examples(examples):
     return examples

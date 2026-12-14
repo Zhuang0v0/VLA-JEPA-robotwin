@@ -2,9 +2,10 @@
 
 Requires the pinned simulator and Zero-WAM's two success-condition files.
 Never silently skips model/runtime errors. No simulator rollout has been
-validated by shipping this driver alone; see docs/VALIDATION.md.
+validated by shipping this driver alone.
 """
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -164,6 +165,13 @@ def prepare_bank(options, config, fingerprint):
     else:
         Path(options.bank).write_text(json.dumps(bank, indent=2))
 
+def checkpoint_step(path):
+    match = re.fullmatch(r'step-([1-9][0-9]*)\.pt', Path(path).name)
+    if not match:
+        raise ValueError('Use the original step-N.pt snapshot name for paired evaluation')
+    return int(match.group(1))
+
+
 def run_bank(options, config, fingerprint):
     from .policy import RobotwinPolicy, execute_prediction
     bank = json.loads(Path(options.bank).read_text())
@@ -175,16 +183,22 @@ def run_bank(options, config, fingerprint):
         raise ValueError('Accepted-seed bank differs from the selected evaluation tasks')
     if getattr(options, 'seed_start', None) is not None and bank.get('seed_start') != options.seed_start:
         raise ValueError('Accepted-seed bank differs from the selected seed start')
-    policy = RobotwinPolicy(options.run, options.checkpoint, options.device)
+    step = checkpoint_step(options.checkpoint)
+    policy = RobotwinPolicy(options.run, options.checkpoint, options.device,
+                            legacy_reference=options.legacy_reference)
     output = Path(options.records)
     # No resume-by-skipping: preserve one independently complete result set.
     with output.open('x') as destination:
         output.with_suffix('.provenance.json').write_text(json.dumps({
             'protocol': fingerprint, 'checkpoint_sha256': sha256_file(options.checkpoint),
+            'checkpoint_step': step,
             'seed_bank_sha256': sha256_file(options.bank),
             'statistics_sha256': sha256_file(Path(options.run) / 'statistics.json'),
+            'statistics_content_sha256': hashlib.sha256(
+                json.dumps(policy.statistics, sort_keys=True, allow_nan=False).encode()).hexdigest(),
             'model_config_sha256': sha256_file(Path(options.run) / 'model_config.json'),
             'execute_steps': options.execute_steps, 'condition': 'language_only',
+            'variant': 'legacy' if options.legacy_reference else 'action_only',
         }, indent=2))
         for seed, tasks in bank['accepted_seeds'].items():
             for task, episode_seeds in tasks.items():
@@ -192,6 +206,8 @@ def run_bank(options, config, fingerprint):
                     raise ValueError('Unknown evaluation task')
                 env = make_env(task)
                 for episode_id, episode_seed in enumerate(episode_seeds):
+                    from accelerate.utils import set_seed
+                    set_seed(episode_seed)
                     try:
                         env.setup_demo(now_ep_num=episode_id, seed=episode_seed, is_test=True, **dict(config, task_name=task))
                         instruction = bank['instructions'][seed][task][str(episode_seed)]
@@ -225,7 +241,9 @@ def main():
     parser.add_argument('--checkpoint')
     parser.add_argument('--records')
     parser.add_argument('--device', default='cuda:0')
-    parser.add_argument('--execute-steps', type=int, default=1)
+    parser.add_argument('--execute-steps', type=int, default=32)
+    parser.add_argument('--legacy-reference', action='store_true',
+                        help='Evaluate the legacy H50 control with its complete saved VLA weights')
     options = parser.parse_args()
     root, zero_wam = Path(options.robotwin_root).resolve(), Path(options.zero_wam_root).resolve()
     options.bank = str(Path(options.bank).resolve())

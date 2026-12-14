@@ -26,8 +26,10 @@ def validate_execution_recipe(settings):
         raise ValueError('Require integer action_horizon and 1 <= execute_steps <= action_horizon')
     if horizon == 50 and execute != 32:
         raise ValueError('The H50 baseline must explicitly declare execute_steps=32')
-    if horizon == 50 and settings.get('warmstart_model'):
-        raise ValueError('The H50 baseline starts from Pretrain partial transfer; model-only H7 warmstart requires an explicit migration recipe')
+    if (horizon != 50 or settings.get('objective') != 'action_only'
+            or settings.get('initialization') != 'partial' or settings.video_frames != 8
+            or any(k in settings for k in ('warmstart_model', 'wm_loss_weight', 'world_context', 'vjepa_path'))):
+        raise ValueError('Expected legacy H50 action_only recipe with partial Pretrain initialization')
     padding = settings.get('tail_padding', 'drop')
     if padding not in ('drop', 'repeat_last'):
         raise ValueError('tail_padding must be drop or repeat_last')
@@ -35,10 +37,8 @@ def validate_execution_recipe(settings):
     if padding == 'repeat_last' and supervision != 'repeat_last_hold_target':
         raise ValueError('repeat_last padding must declare its terminal hold-target supervision')
     return dict(predicted_action_horizon=horizon, execute_steps=execute,
-                world_video_frames=settings.video_frames,
-                world_model_covers_full_action_horizon=settings.video_frames >= horizon + 1,
-                tail_padding=padding, padding_supervision=supervision,
-                wm_padded_video_supervision='exclude_entire_sample' if padding == 'repeat_last' else 'none')
+                objective='action_only', observation_frames_per_view=1,
+                tail_padding=padding, padding_supervision=supervision)
 
 
 def window_coverage(dataset):
