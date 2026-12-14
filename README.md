@@ -1,8 +1,8 @@
 # Legacy VLA-only · RoboTwin H50/K32
 
-**本分支的模型和训练配方以 [Legacy H50/K32 加速版 `codex/legacy-h50-configurable`](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-h50-configurable) 所收录的 12 月 7 日 Legacy 实现为基础修改。** 这是带 JEPA 监督的对照组。VLA-only 移除了视频编码器、latent world predictor 及其对齐损失，保留动作策略、两类 query、预训练迁移规则和机器人数据划分。
+**本分支的模型和训练配方以 [Legacy H50/K32 加速版 `codex/legacy-h50-configurable`](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-h50-configurable) 所收录的实现为基础修改。** 前者为带 JEPA 监督的对照组。VLA-only 移除了视频编码器、latent world predictor 及其对齐损失，保留动作策略、两类 query、预训练迁移规则和机器人数据划分。
 
-这个实验测量 **机器人微调阶段增加 JEPA 监督** 对闭环成功率的影响。两组都从同一份 VLA-JEPA Pretrain 开始，保留人类视频预训练带来的先验。不能据此判断人类视频预训练本身的贡献。
+这个实验测量 **机器人微调阶段增加 JEPA 监督** 对闭环成功率的影响。两组都从同一份 VLA-JEPA Pretrain 开始，是保留了人类视频预训练带来的先验的。
 
 | 项目 | Legacy 首轮 60k | 本仓库 |
 | --- | --- | --- |
@@ -12,21 +12,22 @@
 | 策略 | Qwen3-VL-2B-Instruct、DiT-B、预测 50 步、执行 32 步 | 相同 |
 | 训练 | 43 个任务、seed 42、8 卡 × 16、60,000 次更新 | 相同 |
 
-**为什么保留 latent action query**　它在因果语言模型的动作 query 之前，后面的 token 可以读取它。原样注册 28 种 token，按顺序使用前三种各 8 次，再放 32 个 embodied action query。只有后者送进动作头。没有从 latent query 取特征做预测或对齐。删除这些 token 会额外改变 prompt、位置和注意力上下文。
+**保留 latent action query 的原因**　它在因果语言模型的动作 query 之前，后面的 token 可以读取它。原样注册 28 种 token，按顺序使用前三种各 8 次，再放 32 个 embodied action query。只有后者送进动作头。没有从 latent query 取特征做预测或对齐。删除这些 token 会额外改变 prompt、位置和注意力上下文。
 
 ## 代码来源与对照条件
 
-可复核的对照版本为 [Legacy 58994f4](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/58994f4752592ce9790cb5c6bf69db6f8991aadb)，参见[原训练配置](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/configs/legacy.yaml)和[带 JEPA 的前向实现](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/starVLA/model/framework/VLA_JEPA.py)。该版本整理自本地 `b46d6d8`、12 月 5 日加速补丁和 12 月 7 日首轮运行记录。两条 Git 分支共同起点为 `4c9aa20`，可配置版在 VLA-only 首次发布后整理上线。本分支可以独立运行。
+可复核的对照版本为 [Legacy 58994f4](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/58994f4752592ce9790cb5c6bf69db6f8991aadb)，参见[原训练配置](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/configs/legacy.yaml)和[带 JEPA 的前向实现](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/blob/58994f4752592ce9790cb5c6bf69db6f8991aadb/starVLA/model/framework/VLA_JEPA.py)。两条 Git 分支共同起点为 `4c9aa20`。
 
 - [模型](starVLA/model/framework/vla_only.py) 保留原 Qwen 包装和 [GR00T flow matching 动作头](starVLA/model/modules/action_model/GR00T_ActionHeader.py)。训练读取 `trainer.repeated_diffusion_steps=4`，对应原代码的默认值。旧动作头配置中的 8 不参与该计算。
 - [数据](robotwin_adapt/data.py) 每个样本仅取头部、左右腕的当前图像。50 步标签采用原相对末端位姿编码，尾部复制最后一个绝对目标并监督。配置中的 `video_frames: 8` 仅保留旧预检报告和窗口统计的兼容性。
 - [初始化](robotwin_adapt/checkpoint.py) 使用 Pretrain 的 partial 迁移。跳过 `vj_encoder.*` 和 `vj_predictor.*`，重置 action encoder、action decoder、state encoder。其余键名和形状必须匹配。新快照只含 VLA 权重。切勿将已在机器人数据上训练的 legacy 60k 当作新组初始权重。
 - [训练](robotwin_adapt/train.py) 保留 FP32 可训练参数、BF16 前向、FP32 动作头、AdamW、原学习率和裁剪。加载组峰值 1e-5，新组 1e-4，位置嵌入使用新组学习率。前 500 步加载组学习率为 0，整体预热 1000 步，余弦衰减。日志只记录 `action_loss`。
-- 同一 seed 无法保证与历史训练逐步使用相同的样本顺序和噪声。删掉模块会改变随机数消耗，共同梯度裁剪的范数也会改变。若差距很小，应用多个训练种子复核。
+- **本次修改可能带来的影响**：同一 seed 无法保证与历史训练逐步使用相同的样本顺序和噪声。删掉模块会改变随机数消耗，共同梯度裁剪的范数也会改变。若差距很小，应用多个训练种子复核。
 
 ### 自定义步数时如何对齐
 
-两组默认都从 Pretrain 训练 60,000 步。Legacy 分支支持 `bash scripts/train.sh --max-steps 90000`。本分支沿用 YAML 配置方式，**不要直接把 Legacy 的新命令行参数传给 VLA-only**。例如，两组都训练 90,000 步时，在本分支根目录执行以下命令生成独立配置。示例按单节点 8 卡编写。
+两组默认都从 Pretrain 训练 60,000 步。Legacy 分支支持命令行自定义步数的功能 `bash scripts/train.sh --max-steps 90000`。本分支需要修改 YAML 配置文件，**不可以直接把 Legacy 的新命令行参数传给 VLA-only**。
+修改 YAML 的示例：训练 90,000 步时，在本分支根目录执行以下命令生成独立配置。示例按单节点 8 卡编写。
 
 ```bash
 python - <<'PY'
