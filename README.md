@@ -1,15 +1,18 @@
 # VLA-JEPA Legacy · RoboTwin H50/K32
 
-这里发布 2026 年 12 月 7 日首轮 Legacy 训练的可配置版本。保留完整的 VLA、冻结的 V-JEPA 2 和可训练的 latent world predictor。默认从原始 Pretrain 权重开始，训练 **60,000 次优化器更新**。改训练长度只需改一个数。
+2026 年 12 月 7 日首轮 Legacy 训练（使用VLA-JEPA本身的编码输入形式）的可配置版本。保留完整的 VLA、冻结的 V-JEPA 2 和可训练的 latent world predictor。默认从原始 Pretrain 权重开始，训练 **60,000 次优化器更新**。改训练长度只需改一个数。
 
 [训练配置](configs/legacy.yaml) · [训练入口](robotwin_adapt/train.py) · [加速实现](robotwin_adapt/fast_inputs.py) · [VLA-only 消融分支](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/tree/codex/legacy-vla-only)
+
+## 0.成功率
+60k与120k成功率差别不大，120k clean->clean成功率56.8%。
 
 ## 1. 选择训练长度
 
 在仓库根目录执行。以下命令假设已经有可用的训练环境和单节点 8 卡分配。任选一条训练命令。
 
 ```bash
-# 沿用 12 月 7 日的 60k 配方
+# 60k 配方
 bash scripts/train.sh
 
 # 从 Pretrain 开始训练 90,000 步，余弦周期也设为 90,000
@@ -62,7 +65,7 @@ unset PREFLIGHT_REPORT
 
 ### 多节点训练
 
-启动脚本只在已有分配中运行，不申请或取消作业。先检查节点、可见 GPU 和剩余时间。每节点启动一个 torchrun 进程，总计 8 个训练进程。12 月 7 日使用两节点、每节点 4 张 A100。
+每节点启动一个 torchrun 进程，总计 8 个训练进程。下方示例使用两节点、每节点 4 张 A100。
 
 ```bash
 export NNODES=2
@@ -125,7 +128,7 @@ python -m robotwin_adapt.eval_robotwin rollout "${common[@]}" --h50-fp32 \
 
 ## 6. 来源与回归验证
 
-以 [H50 基线 4c9aa20](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/commit/4c9aa20d197188f4acfcd2b0681150f56f7ae944) 为共同历史，依据本地 `b46d6d8` 训练源码归档、12 月 5 日加速补丁和 12 月 7 日 Legacy 切换记录还原。发布范围为 H50 训练、评测和测试。去除了历史作业号、切换控制器及机器专属路径。
+以 [H50 基线 4c9aa20](https://github.com/Zhuang0v0/VLA-JEPA-robotwin/commit/4c9aa20d197188f4acfcd2b0681150f56f7ae944) 为共同历史。
 
 ```bash
 python -m unittest discover -s tests -v
