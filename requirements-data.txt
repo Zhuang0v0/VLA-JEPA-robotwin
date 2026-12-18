@@ -1,0 +1,5 @@
+# Additional packages for the public data pipeline (Python 3.10).
+huggingface_hub==0.36.2
+pyarrow==18.1.0
+av==14.2.0
+scipy==1.15.3
